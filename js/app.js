@@ -98,6 +98,31 @@ function isAdmin() { return currentRole === 'admin'; }
 
 function esc(s) { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML; }
 
+// ── FleetGuard runs on Chicago time ─────────────────────────────────────────
+// The company day is Chicago's, whatever the viewer's computer is set to: the
+// texts and the server already work that way, and people use this app from
+// Riga time too. A calendar date ("2026-11-18") has no time zone and is passed
+// through untouched; a timestamp is turned into the Chicago day it falls on.
+const FG_TZ='America/Chicago';
+const _fgDayFmt=new Intl.DateTimeFormat('en-CA',{timeZone:FG_TZ,year:'numeric',month:'2-digit',day:'2-digit'});
+function dayOf(t){
+  if(!t) return '';
+  if(/^\d{4}-\d{2}-\d{2}$/.test(String(t))) return String(t);
+  const d=new Date(t);
+  return isNaN(d)?'':_fgDayFmt.format(d);
+}
+function today(){ return _fgDayFmt.format(new Date()); }
+function daysAgo(n){ const d=new Date(today()+'T00:00:00Z'); d.setUTCDate(d.getUTCDate()-n); return d.toISOString().split('T')[0]; }
+// The moment a Chicago day starts. 06:00 UTC is midnight there in winter and
+// 1 AM in summer, so step back by whatever hour it turns out to be.
+function chicagoStart(day){
+  const t=new Date(day+'T06:00:00Z');
+  const h=+new Intl.DateTimeFormat('en-US',{timeZone:FG_TZ,hour:'2-digit',hourCycle:'h23'}).format(t);
+  return new Date(t.getTime()-h*3600000);
+}
+// Today as a local Date, for code that wants year / month parts.
+function todayDate(){ const p=today().split('-'); return new Date(+p[0],+p[1]-1,+p[2]); }
+
 
 // ═══════════════════════════════════════════════════════
 // DATA LAYER
@@ -415,9 +440,7 @@ async function deleteVehicle(id) {
 const SHOP_NODATE_WARN_DAYS=14;   // no expected-back date: amber after this
 let shopFormFor=null;             // vehicle id whose in-shop form is open
 function inShop(v){ return !!(SHOP_AVAILABLE&&v&&v.shopSince); }
-// Chicago's calendar date, not today(): that one is UTC, which would make a
-// truck marked in the shop at 7 PM read "day 2" straight away.
-function localToday(){ return new Date().toLocaleDateString('en-CA'); }
+function localToday(){ return today(); }   // Chicago's day, like everything else
 // Built from the date parts: new Date('2026-11-03') is UTC midnight, which is
 // the previous evening here, so it would print Nov 2.
 function shopDate(iso){ const p=String(iso).split('-'); return new Date(+p[0],+p[1]-1,+p[2]).toLocaleDateString('en-US',{month:'short',day:'numeric'}); }
@@ -535,10 +558,10 @@ function safetyDate(iso){
   if(!iso) return '—';
   const p=String(iso).split('-'), d=new Date(+p[0],+p[1]-1,+p[2]);
   const o={month:'short',day:'numeric'};
-  if(d.getFullYear()!==new Date().getFullYear()) o.year='numeric';
+  if(p[0]!==today().slice(0,4)) o.year='numeric';
   return d.toLocaleDateString('en-US',o);
 }
-function safetyDaysAgo(n){ const d=new Date(); d.setDate(d.getDate()-n); return d.toLocaleDateString('en-CA'); }
+function safetyDaysAgo(n){ return daysAgo(n); }
 function safetyTypeInfo(label){ return SAFETY_TYPES.find(t=>t[0]===label)||null; }
 function safetyActionLabel(k){ const a=SAFETY_ACTIONS.find(x=>x[0]===k); return a?a[1]:'Not yet'; }
 // One driver's record: the last 12 months decide how many serious events he
@@ -1034,7 +1057,7 @@ async function addDOTInspection(vehicleId,driverId,inspectionDate,result,notes) 
 }
 async function deleteDOTInspection(id) { DOT_INSPECTIONS=DOT_INSPECTIONS.filter(r=>r.id!==id); await sb.from('dot_inspections').delete().eq('id',id); }
 async function addMileage(vehicleId,driverId,mileage) {
-  const rec={id:crypto.randomUUID(),vehicleId,driverId,mileage,date:new Date().toISOString().split('T')[0]};
+  const rec={id:crypto.randomUUID(),vehicleId,driverId,mileage,date:today()};
   MILEAGE.push(rec); await sb.from('mileage_records').insert({id:rec.id,vehicle_id:vehicleId,driver_id:driverId,mileage,date:rec.date});
 }
 async function loadAllUsers() {
@@ -1065,9 +1088,8 @@ const AXLES=[
   {name:'Trailer Axle 2',sides:['left-outer','left-inner','right-inner','right-outer']},
 ];
 function daysBetween(a,b){if(a==null||b==null||a===''||b==='')return null;function toLocal(d){var s=String(d).split('T')[0];var p=s.split('-');if(p.length!==3||isNaN(+p[0])||isNaN(+p[1])||isNaN(+p[2]))return new Date('invalid');return new Date(+p[0],+p[1]-1,+p[2]);}var diff=toLocal(b)-toLocal(a);if(isNaN(diff))return null;return Math.round(diff/86400000);}
-/* A bare YYYY-MM-DD is a calendar date: new Date('2026-09-09') is UTC midnight, which is 08 Sept in Chicago. Timestamps keep new Date(s). */
-function fmtDate(s){if(!s)return'—';const p=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s));const d=p?new Date(+p[1],+p[2]-1,+p[3]):new Date(s);return d.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'});}
-function today(){return new Date().toISOString().split('T')[0];}
+/* A bare YYYY-MM-DD is a calendar date: new Date('2026-09-09') is UTC midnight, which is 08 Sept in Chicago. A timestamp shows its Chicago day. */
+function fmtDate(s){if(!s)return'—';const p=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s));const o={day:'2-digit',month:'short',year:'numeric'};return p?new Date(+p[1],+p[2]-1,+p[3]).toLocaleDateString('en-GB',o):new Date(s).toLocaleDateString('en-GB',{...o,timeZone:FG_TZ});}
 function dispatcherNotice(){return`<div class="dispatcher-notice">👁 View only — contact an admin to make changes</div>`;}
 
 function getVehicleStatus(vid){
@@ -1115,7 +1137,7 @@ function getVehicleStatus(vid){
   // An expired annual certificate is an out-of-service item at roadside, so it
   // is critical. Approaching expiry is a warning — there is still time to book.
   const critical=brakeOverdue||serviceOverdue||defectCritical||annualExpired,warning=brakeDueSoon||tyreOverdue||viciousCircle||defectMinor||annualDueSoon; // OOS is a silent record now — never drives critical/red (2026-07-01)
-  return{lastBrake,lastTyre,lastDot,lastService,maint:maint[0],brakeDays,tyreDays,serviceDays,brakeOverdue,brakeDueSoon,tyreOverdue,serviceOverdue,serviceDueSoon,hasOOS,viciousCircle:viciousCircle&&maint.length>0,critical,warning,lastPreTrip,preTripToday:!!(lastPreTrip&&String(lastPreTrip.submittedAt||'').split('T')[0]===now),
+  return{lastBrake,lastTyre,lastDot,lastService,maint:maint[0],brakeDays,tyreDays,serviceDays,brakeOverdue,brakeDueSoon,tyreOverdue,serviceOverdue,serviceDueSoon,hasOOS,viciousCircle:viciousCircle&&maint.length>0,critical,warning,lastPreTrip,preTripToday:!!(lastPreTrip&&dayOf(lastPreTrip.submittedAt)===now),
     brakeInterval:bSch.interval,serviceInterval:sSch.interval,tyreInterval:tSch.interval,customSchedule:bSch.custom||sSch.custom||tSch.custom,newTruck:onNewTruckLadder(vid),
     openDefect,defectCritical,defectMinor,
     annualExpiry,annualDaysLeft,annualExpired,annualDueSoon};
@@ -1155,12 +1177,12 @@ function annualPill(s,compact){
 }
 
 function inspDur(s){ if(s==null) return '—'; const m=Math.floor(s/60),x=s%60; return m+'m '+(x<10?'0':'')+x+'s'; }
-function inspDT(iso){ if(!iso) return '—'; const d=new Date(iso); return d.toLocaleDateString('en-GB',{day:'2-digit',month:'short'})+' '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}); }
+function inspDT(iso){ if(!iso) return '—'; const d=new Date(iso); return d.toLocaleDateString('en-GB',{day:'2-digit',month:'short',timeZone:FG_TZ})+' '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',timeZone:FG_TZ})+' CT'; }
 
 function renderInspections(){
   const rows=INSPECTIONS.slice().sort((a,b)=>String(b.submittedAt||'').localeCompare(String(a.submittedAt||'')));
   const todayStr=today();
-  const todayCount=rows.filter(i=>String(i.submittedAt||'').split('T')[0]===todayStr).length;
+  const todayCount=rows.filter(i=>dayOf(i.submittedAt)===todayStr).length;
   const defectCount=rows.filter(i=>i.overallResult==='defect').length;
   const openRows=rows.filter(isOpenDefect);
 
@@ -1231,7 +1253,7 @@ function renderInspections(){
     html+='<section class="v2-defect-grid" aria-label="Open defects">';
     openRows.forEach(r=>{
       const dName=DRIVERS.find(d=>d.id===r.driverId)?.name;
-      const ageDays=r.submittedAt?daysBetween(String(r.submittedAt).split('T')[0],today()):null;
+      const ageDays=r.submittedAt?daysBetween(dayOf(r.submittedAt),today()):null;
       const flags=[];
       if(r.tyresFlagged) flags.push(r.tyresFlagged+' tyre'+(r.tyresFlagged>1?'s':''));
       if(r.checksFailed) flags.push(r.checksFailed+' check'+(r.checksFailed>1?'s':''));
@@ -1490,7 +1512,7 @@ function closeInspectionModal(){ const m=document.getElementById('insp-modal'); 
 // ═══════════════════════════════════════════════════════
 let currentPage='dashboard',currentVehicleId=null,currentVehicleTab='maintenance';
 let currentDispatcherFilter=null;
-let calendarMonth=new Date(); calendarMonth.setDate(1);
+let calendarMonth=todayDate(); calendarMonth.setDate(1);
 const PAGE_TITLES={dashboard:'Dashboard',vehicles:'Vehicles',drivers:'Drivers',calendar:'Calendar',reports:'Reports',inspections:'Pre-Trip Inspections',portal:'Driver Portal',vehicle:'Vehicle Detail',users:'User Management','dispatcher-board':'Dispatch Board',reminders:'Reminders',guides:'Guides',leads:'Driver Leads',safety:'Safety Log'};
 
 // ── Navigation state persistence ──
@@ -1637,21 +1659,21 @@ async function renderUsersAsync(){
 // DRIVER LEADS (recruiting site — callback form + visit stats)
 // ═══════════════════════════════════════════════════════
 async function loadViewStats(){
-  // Calendar-aligned buckets in the viewer's local time. Weeks start Monday.
-  const now=new Date();
-  const dayStart=new Date(now.getFullYear(),now.getMonth(),now.getDate());
-  const dow=(dayStart.getDay()+6)%7;                       // 0=Mon … 6=Sun
-  const weekStart=new Date(dayStart); weekStart.setDate(dayStart.getDate()-dow);
-  const monthStart=new Date(now.getFullYear(),now.getMonth(),1);
+  // Calendar-aligned buckets in Chicago time. Weeks start Monday.
+  const day=today();
+  const dow=(todayDate().getDay()+6)%7;                    // 0=Mon … 6=Sun
+  const dayStart=chicagoStart(day);
+  const weekStart=chicagoStart(daysAgo(dow));
+  const monthStart=chicagoStart(day.slice(0,8)+'01');
   const cnt=async(fromD)=>{
     let q=sb.from('page_views').select('id',{count:'exact',head:true});
     if(fromD) q=q.gte('created_at',fromD.toISOString());
     const {count,error}=await q; return error?null:(count||0);
   };
-  const [today,thisWeek,month,total]=await Promise.all([
+  const [todayN,thisWeek,month,total]=await Promise.all([
     cnt(dayStart), cnt(weekStart), cnt(monthStart), cnt(null)
   ]);
-  return {today,thisWeek,month,total};
+  return {today:todayN,thisWeek,month,total};
 }
 
 async function renderLeadsAsync(){
@@ -1664,7 +1686,7 @@ async function renderLeadsAsync(){
   const DAY=86400000, WIN_DAYS=90, CHART_DAYS=30;
   const now=new Date();
   const winStart=new Date(now.getTime()-WIN_DAYS*DAY);
-  const chartStart=new Date(); chartStart.setHours(0,0,0,0); chartStart.setDate(chartStart.getDate()-(CHART_DAYS-1));
+  const chartStart=chicagoStart(daysAgo(CHART_DAYS-1));
 
   let sessRes, evRes, leadsRes, leadsCountRes, sessTotalRes;
   try{
@@ -1700,7 +1722,7 @@ async function renderLeadsAsync(){
 
   // ---- aggregate the sessions (window = last 90 days, bots excluded) ----
   let cToday=0,cWeek=0,cMonth=0, actSum=0, preSum=0, preN=0, shortN=0;
-  const dayBuckets={}; for(let i=0;i<CHART_DAYS;i++){ const dd=new Date(chartStart.getTime()+i*DAY); dayBuckets[dayKey(dd)]={d:dd,n:0,c:0}; }
+  const dayBuckets={}; for(let i=0;i<CHART_DAYS;i++){ const dd=new Date(chartStart.getTime()+i*DAY+DAY/2); dayBuckets[dayKey(dd)]={d:dd,n:0,c:0}; }
   const hourBuckets=new Array(24).fill(0);
   const srcAgg={};
   const preBySession={};
@@ -1905,7 +1927,7 @@ function downloadVgnAnalyticsCsv(btn){
   const csv=rows.map(r=>r.map(q).join(',')).join('\r\n');
   const blob=new Blob([csv],{type:'text/csv;charset=utf-8'});
   const url=URL.createObjectURL(blob); const a2=document.createElement('a');
-  a2.href=url; a2.download='vgn-analytics-'+new Date().toISOString().slice(0,10)+'.csv';
+  a2.href=url; a2.download='vgn-analytics-'+today()+'.csv';
   document.body.appendChild(a2); a2.click(); document.body.removeChild(a2); setTimeout(()=>URL.revokeObjectURL(url),2000);
 }
 
@@ -1935,8 +1957,8 @@ async function downloadLeadsExcel(btn){
     const byMonth={};
     rows.forEach(l=>{
       const d=new Date(l.created_at);
-      const key=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
-      const label=d.toLocaleString('en-US',{month:'short',year:'numeric'});
+      const key=dayOf(l.created_at).slice(0,7);
+      const label=d.toLocaleString('en-US',{month:'short',year:'numeric',timeZone:FG_TZ});
       (byMonth[key]=byMonth[key]||{label,items:[]}).items.push(l);
     });
     const wb=XLSX.utils.book_new();
@@ -1946,7 +1968,7 @@ async function downloadLeadsExcel(btn){
     } else {
       keys.forEach(k=>{
         const rowsForSheet=byMonth[k].items.map(l=>({
-          'Received': new Date(l.created_at).toLocaleString(),
+          'Received': new Date(l.created_at).toLocaleString('en-US',{timeZone:FG_TZ}),
           'Name': l.full_name||'',
           'Phone': l.phone||'',
           'CDL-A experience': l.cdl_experience||'',
@@ -1960,7 +1982,7 @@ async function downloadLeadsExcel(btn){
         XLSX.utils.book_append_sheet(wb, ws, byMonth[k].label.slice(0,31));  // tab name, 31-char max
       });
     }
-    XLSX.writeFile(wb, 'vgn-driver-leads-'+new Date().toISOString().slice(0,10)+'.xlsx');
+    XLSX.writeFile(wb, 'vgn-driver-leads-'+today()+'.xlsx');
   }catch(e){
     if(typeof showToast==='function') showToast('Excel export failed: '+(e.message||e),'danger');
     else alert('Excel export failed: '+(e.message||e));
@@ -3182,9 +3204,9 @@ function guideWxIcon(ev){
 function guideWxUntil(iso){
   if(!iso) return '';
   const d=new Date(iso); if(isNaN(d)) return '';
-  const t=d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
-  return 'until '+(d.toDateString()===new Date().toDateString()
-    ? t : d.toLocaleDateString('en-US',{weekday:'short'})+' '+t);
+  const t=d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',timeZone:FG_TZ})+' CT';
+  return 'until '+(dayOf(d)===today()
+    ? t : d.toLocaleDateString('en-US',{weekday:'short',timeZone:FG_TZ})+' '+t);
 }
 // Filled by guidesLoadWeather, read by the alerts popup.
 let GUIDE_WX=[];
@@ -3847,7 +3869,7 @@ async function doDeleteDriver(id,name){if(!isAdmin())return;const ok=await confi
 // events already computed, and never changes what is due.
 let calFilter='all';
 function calSetFilter(t){ calFilter=t; render(); }
-function calToday(){ calendarMonth=new Date(); calendarMonth.setDate(1); render(); }
+function calToday(){ calendarMonth=todayDate(); calendarMonth.setDate(1); render(); }
 
 function renderCalendar(){
   const year=calendarMonth.getFullYear(),month=calendarMonth.getMonth();
@@ -4033,8 +4055,8 @@ function median(nums){
 function driverPtiStats(driverId){
   const biz=businessDaysInWindow(PTI_WINDOW_DAYS);
   const from=biz[biz.length-1];
-  const mine=INSPECTIONS.filter(r=>r.driverId===driverId&&r.submittedAt&&String(r.submittedAt).split('T')[0]>=from);
-  const daysDone=new Set(mine.map(r=>String(r.submittedAt).split('T')[0]));
+  const mine=INSPECTIONS.filter(r=>r.driverId===driverId&&r.submittedAt&&dayOf(r.submittedAt)>=from);
+  const daysDone=new Set(mine.map(r=>dayOf(r.submittedAt)));
   const onBiz=[...daysDone].filter(d=>biz.includes(d)).length;
   const expected=biz.length;
   return {
@@ -4202,8 +4224,8 @@ function renderReports(){
   const brakePass=scopeBrake.filter(b=>b.result==='pass').length,brakeFail=scopeBrake.filter(b=>b.result==='fail').length;
 
   // ── Window ────────────────────────────────────────────────────────────────
-  const winStart=new Date(Date.now()-repRangeDays*86400000).toISOString().split('T')[0];
-  const inWindow=scopeIns.filter(i=>String(i.submittedAt||'').split('T')[0]>=winStart);
+  const winStart=daysAgo(repRangeDays);
+  const inWindow=scopeIns.filter(i=>dayOf(i.submittedAt)>=winStart);
   const bizDays=businessDaysInWindow(repRangeDays).length;
   const ptiDrivers=new Set(inWindow.map(i=>i.driverId).filter(Boolean)).size;
 
@@ -4279,7 +4301,7 @@ function renderReports(){
   const insMinor=inWindow.filter(i=>i.overallResult==='minor').length;
   const insDefect=inWindow.filter(i=>i.overallResult==='defect').length;
 
-  const _rNow=new Date();
+  const _rNow=todayDate();
   const _MO=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const _MOF=['January','February','March','April','May','June','July','August','September','October','November','December'];
   const _dotMS=(y,m)=>{const pfx=y+'-'+String(m+1).padStart(2,'0');const inM=scopeDot.filter(d=>d.inspectionDate&&d.inspectionDate.startsWith(pfx));const tot=inM.length,cln=inM.filter(d=>d.result==='pass').length,oos=inM.filter(d=>d.result==='oos').length;return{total:tot,clean:cln,oos,violation:tot-cln-oos,issues:tot-cln,pct:tot>0?Math.round(cln/tot*100):null};};

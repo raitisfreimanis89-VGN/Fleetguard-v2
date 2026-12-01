@@ -32,6 +32,12 @@ async function uploadDataUrl(path: string, dataUrl: string): Promise<string | nu
   } catch { return null; }
 }
 
+// The company day is Chicago's. A UTC date is already tomorrow there from 6 PM
+// (7 PM in summer), which dated an evening pre-trip's tyre check a day ahead.
+function chicagoToday(): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+}
+
 serve(async (req) => {
   const pf = preflight(req); if (pf) return pf;
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
@@ -149,13 +155,13 @@ serve(async (req) => {
       }));
       // Stamp the check at completion (submission), not the draft's startedAt —
       // a stale/resumed draft could otherwise back-date the tyre check.
-      const photoDate = new Date().toISOString().split("T")[0];
+      const photoDate = chicagoToday();
       await sb.from("tyre_records").insert({ id: crypto.randomUUID(), vehicle_id: vehicleId, photo_date: photoDate, readings });
     }
     if (vehicleId && typeof b.odometer === "number" && b.odometer > 0) {
       await sb.from("mileage_records").insert({
         id: crypto.randomUUID(), vehicle_id: vehicleId, driver_id: driverId,
-        mileage: b.odometer, date: new Date().toISOString().split("T")[0],
+        mileage: b.odometer, date: chicagoToday(),
       });
     }
   } catch { /* non-fatal */ }

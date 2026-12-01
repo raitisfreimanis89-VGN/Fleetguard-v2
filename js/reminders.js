@@ -664,7 +664,7 @@ function remExportCSV() {
   const csv = rows.map(r => r.map(c => `"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
   const a   = document.createElement('a');
   a.href    = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
-  a.download = `fleetguard-sms-${new Date().toISOString().split('T')[0]}.csv`;
+  a.download = `fleetguard-sms-${today()}.csv`;
   a.click();
 }
 
