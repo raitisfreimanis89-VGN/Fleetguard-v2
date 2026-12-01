@@ -141,6 +141,8 @@ let SHOP_AVAILABLE=false;
 let CAMERA_AVAILABLE=false;
 let SAFETY_AVAILABLE=false;
 let SAFETY_EVENTS=[];
+let SAFETY_RANK_AVAILABLE=false;
+let SAFETY_RANK_ROWS=[];        // dispatchers: the few columns the ranking needs
 // dot_inspections.driver_name / truck_number (migration 021): the copies that
 // let an inspection outlive its driver and its truck.
 let DOT_SNAP_AVAILABLE=false;
@@ -198,7 +200,7 @@ function onNewTruckLadder(vehicleId){
 
 async function loadAll() {
   if (!sb) return;
-  const [d,v,m,b,t,dot,mil,svc,insp,vex,rep,ls,sch,gsch,ph,shp,cam,saf,dsn] = await Promise.all([
+  const [d,v,m,b,t,dot,mil,svc,insp,vex,rep,ls,sch,gsch,ph,shp,cam,saf,dsn,srk] = await Promise.all([
     sb.from('drivers').select('id,name,on_vacation,created_at').order('created_at'),
     sb.from('vehicles').select('id,truck_number,trailer_number,assigned_driver_id,assigned_dispatcher,created_at').order('created_at'),
     sb.from('maintenance_records').select('id,vehicle_id,service_date,next_inspection_date,notes').order('created_at'),
@@ -246,6 +248,9 @@ async function loadAll() {
     sb.from('safety_events').select('*').order('event_date',{ascending:false}).limit(1000),
     // Names and truck numbers kept on DOT inspections (migration 021), guarded too.
     sb.from('dot_inspections').select('id,driver_name,truck_number').order('created_at'),
+    // The safety log is admin only, the ranking on Reports is not (migration 022).
+    // Admins already have the whole log above.
+    isAdmin()?Promise.resolve({data:null,error:null}):sb.rpc('safety_ranking'),
   ]);
   // Guard: only overwrite each array if the query succeeded.
   // Supabase returns {data:null, error:{...}} on failure — never wipe live data with a failed response.
@@ -290,6 +295,8 @@ async function loadAll() {
   }
   SAFETY_AVAILABLE = !saf.error && !!saf.data;
   if (SAFETY_AVAILABLE) SAFETY_EVENTS = saf.data;
+  SAFETY_RANK_AVAILABLE = isAdmin() ? SAFETY_AVAILABLE : !srk.error && Array.isArray(srk.data);
+  SAFETY_RANK_ROWS = isAdmin() || !SAFETY_RANK_AVAILABLE ? [] : srk.data;
   // Defect tracking switches itself on only once migration 011 has been applied.
   // Until then REPAIRS_AVAILABLE stays false and isOpenDefect() returns false for
   // everything, so status, pills and buttons behave exactly as they do today —
@@ -879,7 +886,8 @@ function renderSafetyLog(){
     +Object.keys(F).map(k=>'<button type="button" class="v2-chip '+F[k][2]+(safetyFilter===k?' is-on':'')+'" aria-pressed="'+(safetyFilter===k)+'" onclick="setSafetyFilter(\''+k+'\')">'+F[k][0]+' '+F[k][1]+'</button>').join('')
     +'<span class="fg-strip-gap"></span>'
     +(safetyForm?'':'<button class="v2-btn-primary" type="button" onclick="openSafetyForm()">'+_ssv(_SAFETY_IC.plus)+'Log violation</button>')
-    +(ev.length?'<button class="v2-btn-ghost" type="button" onclick="exportSafetyLog()">Export to Excel</button>':'')
+    +(ev.length?'<button class="v2-btn-ghost" type="button" onclick="openSafetyStats()">Driver ranking</button>'
+      +'<button class="v2-btn-ghost" type="button" onclick="exportSafetyLog()">Export to Excel</button>':'')
     +'</div>';
   if(safetyForm) html+=safetyFormHTML();
   const rows=ev.filter(e=>safetyFilter==='all'||(safetyFilter==='open'?e.status==='open':e.category===safetyFilter))
@@ -938,14 +946,154 @@ function vehicleSafetyHTML(v){
       +'<div class="v2-panel-head"><span class="v2-panel-ic">'+_ssv(_SAFETY_IC.history)+'</span><h2>History</h2><span class="v2-panel-count">'+s.all.length+'</span></div>'
       +'<div class="v2-panel-body">';
   if(!s.all.length) html+='<p class="fg-note">Nothing logged for '+esc(driver.name)+'.</p>';
-  else html+='<div class="v2-timeline">'+s.all.map(e=>{
-      const acc=e.severity==='critical'||e.category==='crash'?'v2-accent-red':e.severity==='major'?'v2-accent-amber':'v2-accent-blue';
-      return '<a class="v2-tl-row '+acc+' fg-tl-link" href="#" onclick="openSafetyForm(\''+e.id+'\');return false"><span class="v2-tl-dot"></span>'
-        +'<span class="v2-tl-label">'+esc(e.event_type)+' &middot; '+esc(e.severity)+' &middot; '+esc(safetyActionLabel(e.action_taken).toLowerCase())
-        +(e.status==='open'?' &middot; <b>open</b>':'')+'</span>'
-        +'<span class="v2-tl-date">'+safetyDate(e.event_date)+'</span></a>';
-    }).join('')+'</div>';
+  else html+='<div class="v2-timeline">'+s.all.map(e=>safetyTlRow(e)).join('')+'</div>';
   html+='</div></article></div>';
+  return html;
+}
+// One event as a timeline row; opens the entry.
+function safetyTlRow(e,details){
+  const acc=e.severity==='critical'||e.category==='crash'?'v2-accent-red':e.severity==='major'?'v2-accent-amber':'v2-accent-blue';
+  const tag=isAdmin()?'a':'div';
+  return '<'+tag+' class="v2-tl-row '+acc+(isAdmin()?' fg-tl-link" href="#" onclick="openSafetyForm(\''+e.id+'\');return false"':'"')+'><span class="v2-tl-dot"></span>'
+    +'<span class="v2-tl-label">'+esc(e.event_type)+' &middot; '+esc(e.severity)+' &middot; '+esc(safetyActionLabel(e.action_taken).toLowerCase())
+    +(e.status==='open'?' &middot; <b>open</b>':'')
+    +(details&&(e.description||e.truck_number)?'<small>'+(e.truck_number?'#'+esc(e.truck_number):'')+(e.truck_number&&e.description?' &middot; ':'')+esc(e.description||'')+'</small>':'')+'</span>'
+    +'<span class="v2-tl-date">'+safetyDate(e.event_date)+'</span></'+tag+'>';
+}
+
+// ── Safety log statistics (Reports page) ────────────────────────────────────
+// Admins and dispatchers both see it; details, clips and the entries themselves
+// stay with the admins. Points only sort the list, worst first.
+const SAFETY_POINTS={critical:5,major:3,minor:1};
+let safetyStatOpen=null;        // whose events are unfolded
+let _safetyRank=[];             // the list as last drawn; rows are toggled by position
+// An entry keeps the driver's name after the driver is deleted, so a driver who
+// left still counts once, under that name.
+function safetyStatRows(){ return isAdmin()?SAFETY_EVENTS:SAFETY_RANK_ROWS; }
+function safetyDriverKey(e){ return e.driver_id||'n:'+String(e.driver_name||'').trim().toLowerCase(); }
+function safetyRank(events){
+  const by=new Map();
+  events.forEach(e=>{
+    const k=safetyDriverKey(e);
+    if(!by.has(k)) by.set(k,{key:k,name:e.driver_name,driverId:e.driver_id,rows:[],points:0,critical:0,major:0,minor:0});
+    const x=by.get(k);
+    x.rows.push(e); x[e.severity]++; x.points+=SAFETY_POINTS[e.severity]||0;
+  });
+  const since=daysAgo(365);
+  const list=[...by.values()].map(x=>{
+    x.rows.sort((a,b)=>String(b.event_date).localeCompare(String(a.event_date))||String(b.created_at).localeCompare(String(a.created_at)));
+    x.driver=x.driverId?DRIVERS.find(d=>d.id===x.driverId):null;
+    if(x.driver) x.name=x.driver.name;
+    x.truck=x.driver?VEHICLES.find(v=>v.assignedDriverId===x.driver.id):null;
+    x.last=x.rows[0].event_date;
+    // The most frequent type; on a tie the worse one.
+    const types={}, worth={};
+    x.rows.forEach(e=>{ types[e.event_type]=(types[e.event_type]||0)+1; worth[e.event_type]=(worth[e.event_type]||0)+(SAFETY_POINTS[e.severity]||0); });
+    const top=Object.keys(types).sort((a,b)=>types[b]-types[a]||worth[b]-worth[a]||a.localeCompare(b))[0];
+    x.top=top; x.topN=types[top]; x.kinds=Object.keys(types).length;
+    // On watch and the warning step always look at 12 months, like the truck's Safety tab.
+    const year=safetyStatRows().filter(e=>safetyDriverKey(e)===x.key&&e.event_date>=since);
+    x.serious=year.filter(e=>e.severity!=='minor').length;
+    x.onWatch=x.serious>=SAFETY_WATCH_SERIOUS;
+    x.step=year.reduce((m,e)=>Math.max(m,SAFETY_LADDER.indexOf(e.action_taken)),-1);
+    return x;
+  }).sort((a,b)=>b.points-a.points||b.critical-a.critical||String(b.last).localeCompare(String(a.last))||a.name.localeCompare(b.name));
+  // Equal points share a place.
+  list.forEach((x,i)=>{ x.place=i&&list[i-1].points===x.points?list[i-1].place:i+1; });
+  return list;
+}
+function toggleSafetyStat(i){
+  const x=_safetyRank[i]; if(!x) return;
+  safetyStatOpen=safetyStatOpen===x.key?null:x.key; render();
+}
+function openSafetyStats(){
+  navigate('reports');
+  setTimeout(()=>{ const el=document.getElementById('sf-stats'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); },60);
+}
+function safetyStatsHTML(days,vehicleId,bdRow){
+  if(!SAFETY_RANK_AVAILABLE) return '';
+  const all=safetyStatRows();
+  const from=daysAgo(days), to=today();
+  const span=days===365?'last 12 months':'last '+days+' days';
+  const veh=vehicleId?VEHICLES.find(v=>v.id===vehicleId):null;
+  const scoped=vehicleId?all.filter(e=>e.vehicle_id===vehicleId||(!e.vehicle_id&&veh&&e.truck_number===veh.truckNumber)):all;
+  const ev=scoped.filter(e=>e.event_date>=from&&e.event_date<=to);
+  const rank=_safetyRank=safetyRank(ev);
+  const top=rank.length?rank[0].points:0;
+  const pl=(n,w)=>n+' '+w+(n===1?'':'s');
+  const ic=(d,w)=>_ssv(d,w||'1.9');
+  let html='<section class="v2-table-card v2-rep-section" id="sf-stats" aria-label="Driver safety ranking">'
+    +'<div class="v2-console-head"><span class="v2-console-ic">'+ic(_SAFETY_IC.alert)+'</span>'
+    +'<h2>Driver safety ranking</h2><span class="v2-console-note">'+span+'</span>'
+    +'<span class="v2-rep-actions"><span class="v2-rtag">'+pl(ev.length,'event')+' &middot; '+pl(rank.length,'driver')+'</span></span></div>'
+    +'<div class="v2-table-wrap"><table class="v2-table v2-drv-table fg-sfr"><thead><tr>'
+    +'<th>#</th><th>Driver</th><th>Points</th><th>Events</th><th>Mostly</th><th>Warning step</th><th>Last</th></tr></thead><tbody>';
+  if(!rank.length) html+='<tr><td colspan="7" class="fg-sf-empty">Nothing logged in the '+span+'.</td></tr>';
+  rank.forEach((x,i)=>{
+    const open=safetyStatOpen===x.key;
+    // Red for a driver on watch or with anything critical, amber for the rest.
+    const tone=x.onWatch||x.critical?'is-t-bad':'is-t-warn';
+    const cam=x.truck&&hasCamera(x.truck)?'<span class="fg-sfr-cam" role="img" title="Truck has a camera" aria-label="Truck has a camera">'+ic(_SAFETY_IC.camera)+'</span>':'';
+    const where=!x.driver?'Left the company':x.truck?'Truck #'+esc(x.truck.truckNumber):'No truck';
+    const n=(k,c,l)=>x[k]?'<span class="fg-sev '+c+'">'+x[k]+' '+l+'</span>':'';
+    html+='<tr class="fg-dot-dr'+(open?' is-open':'')+'">'
+      +'<td class="fg-sfr-place">'+x.place+'</td>'
+      +'<td><button type="button" class="fg-dot-btn" aria-expanded="'+open+'" onclick="toggleSafetyStat('+i+')">'+ic('<path d="m6 9 6 6 6-6"/>','2')
+        +'<span><b>'+esc(x.name)+'</b>'+cam+'<small>'+where
+        +(x.onWatch?'<span class="fg-sfr-watch" title="'+x.serious+' major or worse in 12 months">On watch</span>':'')+'</small>'
+        +'<small class="fg-sfr-m">'+pl(x.points,'point')+' &middot; '+pl(x.rows.length,'event')+'</small></span></button></td>'
+      +'<td><span class="v2-meter"><span class="v2-meter-track"><span class="v2-meter-fill '+tone+'" style="width:'+(top?Math.round(x.points/top*100):0)+'%"></span></span>'
+        +'<span class="v2-meter-pct '+tone+'">'+x.points+'</span></span></td>'
+      +'<td><span class="fg-sfr-sev">'+n('critical','crit','critical')+n('major','major','major')+n('minor','minor','minor')+'</span></td>'
+      +'<td class="fg-sfr-top">'+esc(x.top)+(x.topN>1?'&nbsp;<b>&times;'+x.topN+'</b>':'')+(x.kinds>1?'<small>+'+pl(x.kinds-1,'other type')+'</small>':'')+'</td>'
+      +'<td>'+(x.step<0?'<span class="v2-cell-dim">Not yet</span>':esc(SAFETY_LADDER_SHORT[SAFETY_LADDER[x.step]]))+'</td>'
+      +'<td class="v2-cell-num">'+safetyDate(x.last)+'</td></tr>';
+    if(open) html+='<tr class="fg-dot-open"><td colspan="7"><div class="v2-timeline fg-sfr-list">'+x.rows.map(e=>safetyTlRow(e,true)).join('')+'</div></td></tr>';
+  });
+  html+='</tbody></table></div>';
+  // Who could be caught at all: without a camera an event only exists if the office logs it.
+  const road=(vehicleId?VEHICLES.filter(v=>v.id===vehicleId):VEHICLES).filter(v=>v.assignedDriverId);
+  const cams=road.filter(v=>hasCamera(v));
+  const seen=new Set(rank.map(x=>x.driverId).filter(Boolean));
+  const quiet=cams.filter(v=>!seen.has(v.assignedDriverId)&&!inShop(v))
+    .map(v=>({v,d:DRIVERS.find(d=>d.id===v.assignedDriverId)})).filter(x=>x.d).sort((a,b)=>a.d.name.localeCompare(b.d.name));
+  html+='<div class="v2-rep-note"><b>Points:</b> critical '+SAFETY_POINTS.critical+', major '+SAFETY_POINTS.major+', minor '+SAFETY_POINTS.minor+'. '
+    +'<b>On watch:</b> '+SAFETY_WATCH_SERIOUS+' or more major or critical events in 12 months. They only sort the list.<br>'
+    +(isAdmin()?'<b>Dispatchers see this list too</b>, without your details, clips or drug / alcohol entries.<br>':'')
+    +(CAMERA_AVAILABLE&&!vehicleId?'<b>Cameras:</b> '+cams.length+' of '+pl(road.length,'truck')+' with a driver '+(cams.length===1?'has':'have')+' one. A driver without a camera shows up here only when somebody logs it, so a missing name does not mean a clean driver.<br>':'')
+    +(quiet.length?'<b class="fg-sfr-good">Camera on, nothing logged in the '+span+':</b> '+quiet.map(x=>esc(x.d.name)+' (#'+esc(x.v.truckNumber)+')').join(', ')+'.':'')
+    +'</div></section>';
+
+  // What it is, and whether it is getting better
+  const types={};
+  ev.forEach(e=>{ const t=types[e.event_type]=types[e.event_type]||{n:0,critical:0,major:0,d:new Set()}; t.n++; if(t[e.severity]!=null) t[e.severity]++; t.d.add(safetyDriverKey(e)); });
+  const tk=Object.keys(types).sort((a,b)=>types[b].n-types[a].n||a.localeCompare(b));
+  const MO=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  // Months from the first entry to now, 12 at most, newest first.
+  const first=scoped.reduce((m,e)=>!m||e.event_date<m?e.event_date:m,'').slice(0,7);
+  const months=[];
+  for(let y=+to.slice(0,4),m=+to.slice(5,7),i=0;i<12;i++){
+    const k=y+'-'+String(m).padStart(2,'0');
+    if(i&&(!first||k<first)) break;
+    const r=scoped.filter(e=>String(e.event_date).slice(0,7)===k&&e.event_date<=to);
+    months.push({label:MO[m-1]+' '+y,now:i===0,total:r.length,critical:r.filter(e=>e.severity==='critical').length,major:r.filter(e=>e.severity==='major').length,
+      minor:r.filter(e=>e.severity==='minor').length,drivers:new Set(r.map(safetyDriverKey)).size});
+    m--; if(!m){ m=12; y--; }
+  }
+  const num=(n,c)=>'<td class="v2-cell-num">'+(n?'<span class="'+c+'">'+n+'</span>':'<span class="v2-cell-dim">&mdash;</span>')+'</td>';
+  html+='<div class="v2-rep-grid">'
+    +'<section class="v2-table-card" aria-label="Safety events by type">'
+      +'<div class="v2-console-head"><span class="v2-console-ic">'+ic(_SAFETY_IC.shield)+'</span><h2>Safety events by type</h2><span class="v2-console-note">'+span+'</span></div>'
+      +'<div class="v2-bd fg-dot-types">'
+      +(tk.length?tk.map(k=>bdRow(types[k].critical?'red':types[k].major?'amber':'blue','<span>'+esc(k)+'<small class="fg-sfr-n">'+pl(types[k].d.size,'driver')+'</small></span>',types[k].n,ev.length)).join('')
+        :'<span class="v2-cell-dim">Nothing logged in the '+span+'.</span>')
+      +'</div></section>'
+    +'<section class="v2-table-card" aria-label="Safety events by month">'
+      +'<div class="v2-console-head"><span class="v2-console-ic">'+ic(_SAFETY_IC.history)+'</span><h2>Safety events by month</h2><span class="v2-console-note">up to 12 months</span></div>'
+      +'<div class="v2-table-wrap"><table class="v2-table v2-drv-table fg-dot-months"><thead><tr><th>Month</th><th>Total</th><th>Critical</th><th>Major</th><th>Minor</th><th>Drivers</th></tr></thead><tbody>'
+      +months.map(r=>'<tr><td class="v2-cell-strong">'+r.label+(r.now?' <span class="v2-cell-dim">so far</span>':'')+'</td><td class="v2-cell-num">'+r.total+'</td>'
+        +num(r.critical,'v2-cell-never')+num(r.major,'fg-dot-viol')+num(r.minor,'')+num(r.drivers,'')+'</tr>').join('')
+      +'</tbody></table></div></section></div>';
   return html;
 }
 
@@ -4295,6 +4443,9 @@ function renderReports(){
       +'<span class="v2-metric-sub">'+compDrivers.length+' driver'+(compDrivers.length===1?'':'s')+' with a truck &middot; fixed '+PTI_WINDOW_DAYS+'-day window</span>'
       +(compPct===null?'':'<div class="v2-metric-meter"><div style="width:'+compPct+'%"></div></div>')+'</article>'
     +'</div>';
+
+  // ── Safety log ranking ────────────────────────────────────────────────────
+  html+=safetyStatsHTML(repRangeDays,repVehicleId,bdRow);
 
   // ── Breakdown + DOT, two up ───────────────────────────────────────────────
   const insPass=inWindow.filter(i=>i.overallResult!=='defect'&&i.overallResult!=='minor').length;

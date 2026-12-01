@@ -114,7 +114,33 @@ button.fg-cam:hover { background: var(--v2-green); color: var(--v2-ink-on-accent
 .fg-tl-link:hover .v2-tl-label { text-decoration: underline; }
 .fg-sf-due { cursor: pointer; }
 
+/* ── Driver safety ranking (Reports) ── */
+.v2-tl-label small { display: block; margin-top: 1px; color: var(--v2-ink-3); font-size: var(--v2-fs-xs); white-space: pre-line; }
+#sf-stats { scroll-margin-top: 76px; }
+.fg-dot-btn .fg-sfr-m { display: none; }
+.fg-sfr th:first-child, .fg-sfr td:first-child { width: 44px; }
+.fg-sfr-place { color: var(--v2-ink-3); font-weight: var(--v2-fw-semibold); font-variant-numeric: tabular-nums; }
+.fg-sfr-cam { display: inline-block; margin-left: 6px; color: var(--v2-green-hi); vertical-align: -3px; }
+.fg-sfr .fg-sfr-cam svg { width: 15px; height: 15px; color: inherit; transform: none !important; }
+.fg-sfr-watch {
+  display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: var(--v2-r-pill); white-space: nowrap;
+  font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; vertical-align: 1px;
+  background: var(--v2-red-soft); border: 1px solid var(--v2-red-ring); color: var(--v2-red-hi);
+}
+.fg-sfr-sev { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.fg-sfr-top { color: var(--v2-ink-2); }
+.fg-sfr-top b { color: var(--v2-ink); }
+.fg-sfr-top small { display: block; color: var(--v2-ink-3); font-size: var(--v2-fs-xs); }
+.fg-sfr-list { padding: var(--v2-s3) var(--v2-s5) var(--v2-s3) calc(44px + var(--v2-s5) + 23px); }
+.fg-sfr-good { color: var(--v2-green-hi) !important; }
+.fg-sfr-n { display: block; color: var(--v2-ink-3); font-size: var(--v2-fs-xs); }
+
 @media (max-width: 900px) {
+  /* Points scroll out of sight on a phone, so they go under the name. */
+  .fg-dot-btn .fg-sfr-m { display: block; color: var(--v2-ink-2); }
+  .fg-sfr-list { padding-left: var(--v2-s5); max-width: calc(100vw - 24px); position: sticky; left: 0; }
+  .fg-sfr-list .v2-tl-label { white-space: normal; }
+  #sf-stats .v2-console-head { flex-wrap: wrap; }
   .fg-sf-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fg-sf-two { grid-template-columns: 1fr; }
   .fg-sf-del { margin-left: 0; }
