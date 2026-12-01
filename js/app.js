@@ -980,7 +980,8 @@ let dotOpenDriver=null;   // Reports: whose DOT record is unfolded
 function toggleDotDriver(id){ dotOpenDriver=dotOpenDriver===id?null:id; render(); }
 
 async function addMaintenance(vehicleId,serviceDate,notes) {
-  const next=new Date(serviceDate); next.setDate(next.getDate()+60);
+  // UTC throughout, like _calAdd: local setDate on a UTC-midnight date lands a day early across the March clock change.
+  const next=new Date(serviceDate+'T00:00:00Z'); next.setUTCDate(next.getUTCDate()+60);
   const rec={id:crypto.randomUUID(),vehicleId,serviceDate,nextInspectionDate:next.toISOString().split('T')[0],notes:notes||null};
   MAINTENANCE.push(rec); await sb.from('maintenance_records').insert({id:rec.id,vehicle_id:vehicleId,service_date:serviceDate,next_inspection_date:rec.nextInspectionDate,notes:notes||null});
 }
@@ -1064,7 +1065,8 @@ const AXLES=[
   {name:'Trailer Axle 2',sides:['left-outer','left-inner','right-inner','right-outer']},
 ];
 function daysBetween(a,b){if(a==null||b==null||a===''||b==='')return null;function toLocal(d){var s=String(d).split('T')[0];var p=s.split('-');if(p.length!==3||isNaN(+p[0])||isNaN(+p[1])||isNaN(+p[2]))return new Date('invalid');return new Date(+p[0],+p[1]-1,+p[2]);}var diff=toLocal(b)-toLocal(a);if(isNaN(diff))return null;return Math.round(diff/86400000);}
-function fmtDate(s){if(!s)return'—';return new Date(s).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'});}
+/* A bare YYYY-MM-DD is a calendar date: new Date('2026-09-09') is UTC midnight, which is 08 Sept in Chicago. Timestamps keep new Date(s). */
+function fmtDate(s){if(!s)return'—';const p=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s));const d=p?new Date(+p[1],+p[2]-1,+p[3]):new Date(s);return d.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'});}
 function today(){return new Date().toISOString().split('T')[0];}
 function dispatcherNotice(){return`<div class="dispatcher-notice">👁 View only — contact an admin to make changes</div>`;}
 
