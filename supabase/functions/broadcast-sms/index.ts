@@ -628,7 +628,7 @@ serve(async (req) => {
 
   // ── default: return eligible phone list ──────────────────────
   const { data: allDrivers } = await sb.from("drivers").select("id, name, on_vacation");
-  const { data: phones, error: phonesErr } = await sb.from("driver_phones").select("driver_id, phone_number");
+  const { data: phones, error: phonesErr } = await sb.from("driver_phones").select("driver_id, phone_number, sms_hold");
 
   if (phonesErr || !phones) {
     return new Response(
@@ -640,17 +640,25 @@ serve(async (req) => {
   const withPhone  = new Set(phones.map((p) => p.driver_id));
   const onVacation = new Set((allDrivers ?? []).filter((d) => d.on_vacation).map((d) => d.id));
   const phoneMap   = new Map(phones.map((p) => [p.driver_id, p.phone_number]));
+  // A number on SMS hold is usually parked because it is wrong or unverified,
+  // so it must not get a broadcast either: that would text whoever owns it.
+  const onHold     = new Set(phones.filter((p) => p.sms_hold).map((p) => p.driver_id));
 
   const eligible = (allDrivers ?? [])
-    .filter((d) => withPhone.has(d.id) && !onVacation.has(d.id))
+    .filter((d) => withPhone.has(d.id) && !onVacation.has(d.id) && !onHold.has(d.id))
     .map((d) => ({ phone: phoneMap.get(d.id)!, name: d.name }));
 
   const noPhone = (allDrivers ?? [])
     .filter((d) => !withPhone.has(d.id))
     .map((d) => ({ id: d.id, name: d.name }));
 
+  // Named so whoever runs the broadcast can see who was left out, and why.
+  const held = (allDrivers ?? [])
+    .filter((d) => onHold.has(d.id))
+    .map((d) => ({ id: d.id, name: d.name }));
+
   return new Response(
-    JSON.stringify({ ok: true, drivers: eligible, noPhone }),
+    JSON.stringify({ ok: true, drivers: eligible, noPhone, held }),
     { headers: { "Content-Type": "application/json" } }
   );
 });
