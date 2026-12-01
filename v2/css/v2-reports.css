@@ -182,7 +182,7 @@
   border-radius: var(--v2-r-pill);
   overflow: hidden;
 }
-.v2-bd-fill { height: 100%; border-radius: var(--v2-r-pill); background: var(--tc); }
+.v2-bd-fill { display: block; height: 100%; border-radius: var(--v2-r-pill); background: var(--tc); }
 .v2-bd-n {
   flex-shrink: 0; min-width: 34px; text-align: right;
   font-size: var(--v2-fs-base);
@@ -206,7 +206,7 @@
   border-radius: var(--v2-r-pill);
   overflow: hidden;
 }
-.v2-meter-fill { height: 100%; border-radius: var(--v2-r-pill); }
+.v2-meter-fill { display: block; height: 100%; border-radius: var(--v2-r-pill); }
 .v2-meter-pct {
   min-width: 38px;
   font-size: var(--v2-fs-xs); font-weight: var(--v2-fw-semibold);
@@ -313,3 +313,34 @@
 /* Each column stacks its own panels, so a short panel does not leave a void
    beside a tall one — grid alone would stretch or strand them. */
 .v2-rep-col { display: flex; flex-direction: column; gap: var(--v2-s5); min-width: 0; }
+
+/* ── DOT by type / by driver (Reports), and the driver's record on a truck ── */
+.fg-dot-viol { color: var(--v2-amber-hi); font-weight: var(--v2-fw-semibold); }
+.fg-dot-types .v2-bd-key { min-width: 190px; }
+.fg-dot-oos {
+  margin-left: 4px; padding: 0 6px; border-radius: var(--v2-r-pill); white-space: nowrap;
+  font-size: 10px; font-weight: 700; letter-spacing: .03em;
+  background: var(--v2-red-soft); border: 1px solid var(--v2-red-ring); color: var(--v2-red-hi);
+}
+.fg-dot-btn {
+  display: inline-flex; align-items: center; gap: var(--v2-s2); padding: 0;
+  background: none; border: 0; color: var(--v2-ink); font: inherit; text-align: left; cursor: pointer;
+}
+.fg-dot-btn:focus-visible { outline: 2px solid var(--v2-primary-ring); outline-offset: 3px; border-radius: var(--v2-r-sm); }
+.fg-dot-btn svg { width: 15px; height: 15px; flex-shrink: 0; color: var(--v2-ink-3); transition: transform var(--v2-t-fast); }
+.fg-dot-dr.is-open .fg-dot-btn svg { transform: rotate(180deg); }
+.fg-dot-btn b { font-weight: var(--v2-fw-semibold); }
+.fg-dot-btn small { display: block; color: var(--v2-ink-3); font-size: var(--v2-fs-xs); }
+.fg-dot-open > td { padding: 0 !important; background: rgba(var(--v2-well-rgb), calc(.35 * var(--v2-well-k))); }
+.fg-dot-col { display: flex; flex-direction: column; gap: var(--v2-s5); min-width: 0; }
+.fg-dot-tally { margin: 0; padding: var(--v2-s4) var(--v2-s5) 0; font-size: var(--v2-fs-sm); color: var(--v2-ink-2); }
+.fg-rep-stack { display: flex; flex-direction: column; gap: var(--v2-s5); min-width: 0; }
+.fg-dot-months th, .fg-dot-months td { padding-left: var(--v2-s2) !important; padding-right: var(--v2-s2) !important; }
+.fg-dot-months th:first-child, .fg-dot-months td:first-child { padding-left: var(--v2-s5) !important; }
+.fg-dot-months .v2-meter { min-width: 0; }
+.fg-dot-months .v2-meter-track { width: 56px; min-width: 0; }
+.fg-dot-drivers .v2-phone-item { padding-left: calc(var(--v2-s5) + 23px); padding-right: var(--v2-s5); }
+.v2-table.fg-dot-months { min-width: 0; }
+.fg-dot-row { align-items: flex-start; }
+.fg-dot-row .v2-phone-who-truck { white-space: normal; overflow: visible; }
+.fg-dot-row .v2-chip-status { flex-shrink: 0; }

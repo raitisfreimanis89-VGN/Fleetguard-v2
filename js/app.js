@@ -116,6 +116,9 @@ let SHOP_AVAILABLE=false;
 let CAMERA_AVAILABLE=false;
 let SAFETY_AVAILABLE=false;
 let SAFETY_EVENTS=[];
+// dot_inspections.driver_name / truck_number (migration 021): the copies that
+// let an inspection outlive its driver and its truck.
+let DOT_SNAP_AVAILABLE=false;
 // Driver cell numbers (migration 002). Two things worth knowing here:
 //
 //   1. driver_phones is admin-only by RLS ("phones_select_admin" USING is_admin()),
@@ -170,7 +173,7 @@ function onNewTruckLadder(vehicleId){
 
 async function loadAll() {
   if (!sb) return;
-  const [d,v,m,b,t,dot,mil,svc,insp,vex,rep,ls,sch,gsch,ph,shp,cam,saf] = await Promise.all([
+  const [d,v,m,b,t,dot,mil,svc,insp,vex,rep,ls,sch,gsch,ph,shp,cam,saf,dsn] = await Promise.all([
     sb.from('drivers').select('id,name,on_vacation,created_at').order('created_at'),
     sb.from('vehicles').select('id,truck_number,trailer_number,assigned_driver_id,assigned_dispatcher,created_at').order('created_at'),
     sb.from('maintenance_records').select('id,vehicle_id,service_date,next_inspection_date,notes').order('created_at'),
@@ -216,6 +219,8 @@ async function loadAll() {
     // Cameras and the safety log (migration 019), guarded the same way.
     sb.from('vehicles').select('id,camera_type,camera_installed_on,camera_provider,camera_serial').order('created_at'),
     sb.from('safety_events').select('*').order('event_date',{ascending:false}).limit(1000),
+    // Names and truck numbers kept on DOT inspections (migration 021), guarded too.
+    sb.from('dot_inspections').select('id,driver_name,truck_number').order('created_at'),
   ]);
   // Guard: only overwrite each array if the query succeeded.
   // Supabase returns {data:null, error:{...}} on failure — never wipe live data with a failed response.
@@ -252,6 +257,11 @@ async function loadAll() {
   if (CAMERA_AVAILABLE) {
     const byId = new Map(cam.data.map(r=>[r.id,r]));
     VEHICLES.forEach(v=>{ const x=byId.get(v.id); v.cameraType=x?.camera_type??null; v.cameraOn=x?.camera_installed_on??null; v.cameraProvider=x?.camera_provider??''; v.cameraSerial=x?.camera_serial??''; });
+  }
+  DOT_SNAP_AVAILABLE = !dsn.error && !!dsn.data;
+  if (DOT_SNAP_AVAILABLE) {
+    const byId = new Map(dsn.data.map(r=>[r.id,r]));
+    DOT_INSPECTIONS.forEach(r=>{ const x=byId.get(r.id); r.driverName=x?.driver_name??null; r.truckNumber=x?.truck_number??null; });
   }
   SAFETY_AVAILABLE = !saf.error && !!saf.data;
   if (SAFETY_AVAILABLE) SAFETY_EVENTS = saf.data;
@@ -365,7 +375,11 @@ async function addDriver(name) {
 async function updateDriver(id,name) { DRIVERS=DRIVERS.map(d=>d.id===id?{...d,name}:d); await sb.from('drivers').update({name}).eq('id',id); }
 async function toggleDriverVacation(id,onVacation){ DRIVERS=DRIVERS.map(d=>d.id===id?{...d,on_vacation:onVacation}:d); await sb.from('drivers').update({on_vacation:onVacation}).eq('id',id); render(); }
 async function deleteDriver(id) {
-  DRIVERS=DRIVERS.filter(d=>d.id!==id); DOT_INSPECTIONS=DOT_INSPECTIONS.map(r=>r.driverId===id?{...r,driverId:null}:r); MILEAGE=MILEAGE.filter(r=>r.driverId!==id);
+  // The DOT record stays in the statistics: put the name on it, then let go.
+  const gone=DRIVERS.find(d=>d.id===id);
+  if(DOT_SNAP_AVAILABLE&&gone) await sb.from('dot_inspections').update({driver_name:gone.name}).eq('driver_id',id).is('driver_name',null);
+  await sb.from('dot_inspections').update({driver_id:null}).eq('driver_id',id);
+  DRIVERS=DRIVERS.filter(d=>d.id!==id); DOT_INSPECTIONS=DOT_INSPECTIONS.map(r=>r.driverId===id?{...r,driverId:null,driverName:r.driverName||(gone?gone.name:null)}:r); MILEAGE=MILEAGE.filter(r=>r.driverId!==id);
   await sb.from('drivers').delete().eq('id',id);
 }
 async function addVehicle(truckNumber,trailerNumber,assignedDriverId,assignedDispatcher,annualExpiry) {
@@ -381,9 +395,16 @@ async function updateVehicle(id,truckNumber,trailerNumber,assignedDriverId,assig
   await sb.from('vehicles').update({truck_number:truckNumber,trailer_number:trailerNumber,assigned_driver_id:assignedDriverId||null,assigned_dispatcher:assignedDispatcher||''}).eq('id',id);
 }
 async function deleteVehicle(id) {
+  // Roadside inspections belong to the driver and the company's record, not to
+  // the truck: rentals go back all the time. Unlink them first, keeping the
+  // truck number, so nothing below can take them along.
+  const gone=VEHICLES.find(v=>v.id===id);
+  if(DOT_SNAP_AVAILABLE&&gone) await sb.from('dot_inspections').update({truck_number:gone.truckNumber}).eq('vehicle_id',id).is('truck_number',null);
+  await sb.from('dot_inspections').update({vehicle_id:null}).eq('vehicle_id',id);
+  DOT_INSPECTIONS=DOT_INSPECTIONS.map(r=>r.vehicleId===id?{...r,vehicleId:null,truckNumber:r.truckNumber||(gone?gone.truckNumber:null)}:r);
   VEHICLES=VEHICLES.filter(v=>v.id!==id); MAINTENANCE=MAINTENANCE.filter(r=>r.vehicleId!==id); BRAKE_TESTS=BRAKE_TESTS.filter(r=>r.vehicleId!==id);
-  TYRE_RECORDS=TYRE_RECORDS.filter(r=>r.vehicleId!==id); DOT_INSPECTIONS=DOT_INSPECTIONS.filter(r=>r.vehicleId!==id); MILEAGE=MILEAGE.filter(r=>r.vehicleId!==id); SERVICE_RECORDS=SERVICE_RECORDS.filter(r=>r.vehicleId!==id);
-  await Promise.all([sb.from('vehicles').delete().eq('id',id),sb.from('maintenance_records').delete().eq('vehicle_id',id),sb.from('brake_tests').delete().eq('vehicle_id',id),sb.from('tyre_records').delete().eq('vehicle_id',id),sb.from('dot_inspections').delete().eq('vehicle_id',id),sb.from('mileage_records').delete().eq('vehicle_id',id),sb.from('service_records').delete().eq('vehicle_id',id)]);
+  TYRE_RECORDS=TYRE_RECORDS.filter(r=>r.vehicleId!==id); MILEAGE=MILEAGE.filter(r=>r.vehicleId!==id); SERVICE_RECORDS=SERVICE_RECORDS.filter(r=>r.vehicleId!==id);
+  await Promise.all([sb.from('vehicles').delete().eq('id',id),sb.from('maintenance_records').delete().eq('vehicle_id',id),sb.from('brake_tests').delete().eq('vehicle_id',id),sb.from('tyre_records').delete().eq('vehicle_id',id),sb.from('mileage_records').delete().eq('vehicle_id',id),sb.from('service_records').delete().eq('vehicle_id',id)]);
 }
 
 // ── In the shop (migration 017) ─────────────────────────────────────────────
@@ -905,6 +926,59 @@ function vehicleSafetyHTML(v){
   return html;
 }
 
+// ── Roadside DOT inspections: one driver's record, and what they were for ───
+// Imported rows carry the name of a driver who has left at the front of the
+// notes ("Driver: X", "Driver: X | issue", "Driver: X (not in system). issue").
+function dotNotes(r){ return String(r.notes||'').replace(/^Driver:\s*[^|(]*(\(not in system\)\.?|\|)?\s*/,'').trim(); }
+function dotForDriver(driverId){
+  return DOT_INSPECTIONS.filter(r=>r.driverId===driverId)
+    .sort((a,b)=>String(b.inspectionDate).localeCompare(String(a.inspectionDate)));
+}
+function dotTally(rows){
+  const clean=rows.filter(r=>r.result==='pass').length, oos=rows.filter(r=>r.result==='oos').length;
+  return {total:rows.length,clean,oos,violation:rows.length-clean-oos,pct:rows.length?Math.round(clean/rows.length*100):null};
+}
+// What an inspection was written up for, read from the notes. One inspection
+// can be several things ("tires / ELD"), so the types add up to more than the
+// inspections do. "breaks" is how brakes are often typed here.
+const DOT_TYPES=[
+  ['HOS / ELD',/\b(hos|elds?|log ?books?|fatigued?|tamper\w*|false report)\b/i],
+  ['Tires',/\bt[iy]res?\b/i],
+  ['Brakes / ABS',/\b(brakes?|breaks?|abs)\b/i],
+  ['Weight',/\b(over ?weight|weight)\b/i],
+  ['Speeding / driving',/\b(speed\w*|lane restriction|unsafe driving|seat ?belts?|reckless)\b/i],
+  ['Scale bypass',/\b(by ?pass\w*|open scale)\b/i],
+  ['Drugs / alcohol',/\b(dui|dwi|intoxicat\w*|alcohol|drugs?)\b/i],
+  ['Papers / licence',/\b(insurance|plates?|cdl|registration|permits?|licen[cs]e)\b/i],
+  ['Accident',/\b(accident|crash)\b/i],
+  ['Other vehicle fault',/\b(truck issues|lights?|lamps?|bumper|trailer length|coupling|mirrors?|wipers?)\b/i],
+];
+const DOT_TYPE_GENERIC=/\bmaintenance\b/i;   // only when nothing more exact is named
+function dotTypes(r){
+  const t=dotNotes(r);
+  const hit=DOT_TYPES.filter(x=>x[1].test(t)).map(x=>x[0]);
+  if(DOT_TYPE_GENERIC.test(t)&&!hit.some(h=>h==='Tires'||h==='Brakes / ABS'||h==='Other vehicle fault')) hit.push('Other vehicle fault');
+  return hit.length?hit:['Not stated'];
+}
+const DOT_LABEL={pass:'Clean',violation:'Violation',oos:'OOS'};
+const DOT_CHIP={pass:'is-pass',violation:'is-minor',oos:'is-defect'};
+function dotRowHTML(r,opts){
+  const o=opts||{};
+  const who=o.showDriver?((DRIVERS.find(d=>d.id===r.driverId)||{}).name||r.driverName||''):'';
+  const meta=[who,r.truckNumber&&o.showTruck!==false?'Truck #'+r.truckNumber:'',dotNotes(r)].filter(Boolean).map(esc).join(' &middot; ');
+  return '<div class="v2-phone-item fg-dot-row"><span class="v2-phone-who" style="flex:1;min-width:0">'
+    +'<span class="v2-phone-who-name">'+safetyDate(r.inspectionDate)+'</span>'
+    +'<span class="v2-phone-who-truck">'+meta+'</span></span>'
+    +'<span class="v2-chip-status '+(DOT_CHIP[r.result]||'is-minor')+'">'+esc(DOT_LABEL[r.result]||String(r.result))+'</span>'
+    +(o.del||'')+'</div>';
+}
+function dotTallyText(t){
+  return t.total+' inspection'+(t.total===1?'':'s')+' &middot; '+t.clean+' clean &middot; '+t.violation+' violation'+(t.violation===1?'':'s')+' &middot; '+t.oos+' OOS'
+    +(t.pct===null?'':' &middot; '+t.pct+'% clean');
+}
+let dotOpenDriver=null;   // Reports: whose DOT record is unfolded
+function toggleDotDriver(id){ dotOpenDriver=dotOpenDriver===id?null:id; render(); }
+
 async function addMaintenance(vehicleId,serviceDate,notes) {
   const next=new Date(serviceDate); next.setDate(next.getDate()+60);
   const rec={id:crypto.randomUUID(),vehicleId,serviceDate,nextInspectionDate:next.toISOString().split('T')[0],notes:notes||null};
@@ -948,8 +1022,14 @@ async function addServiceRecord(vehicleId,serviceDate,result,notes) {
 }
 async function deleteServiceRecord(id) { SERVICE_RECORDS=SERVICE_RECORDS.filter(r=>r.id!==id); await sb.from('service_records').delete().eq('id',id); }
 async function addDOTInspection(vehicleId,driverId,inspectionDate,result,notes) {
-  const rec={id:crypto.randomUUID(),vehicleId,driverId:driverId||null,inspectionDate,result,notes:notes||null};
-  DOT_INSPECTIONS.push(rec); await sb.from('dot_inspections').insert({id:rec.id,vehicle_id:vehicleId,driver_id:driverId||null,inspection_date:inspectionDate,result,notes:notes||null});
+  const drv=DRIVERS.find(d=>d.id===driverId), veh=VEHICLES.find(v=>v.id===vehicleId);
+  const rec={id:crypto.randomUUID(),vehicleId,driverId:driverId||null,inspectionDate,result,notes:notes||null,driverName:drv?drv.name:null,truckNumber:veh?veh.truckNumber:null};
+  const row={id:rec.id,vehicle_id:vehicleId,driver_id:driverId||null,inspection_date:inspectionDate,result,notes:notes||null};
+  if(DOT_SNAP_AVAILABLE){ row.driver_name=rec.driverName; row.truck_number=rec.truckNumber; }
+  const {error}=await sb.from('dot_inspections').insert(row);
+  if(error){ console.error('DOT inspection save failed',error); return error.message||'not saved'; }
+  DOT_INSPECTIONS.push(rec);
+  return null;
 }
 async function deleteDOTInspection(id) { DOT_INSPECTIONS=DOT_INSPECTIONS.filter(r=>r.id!==id); await sb.from('dot_inspections').delete().eq('id',id); }
 async function addMileage(vehicleId,driverId,mileage) {
@@ -2609,7 +2689,7 @@ async function doSaveVehicle(id){
 }
 async function doDeleteVehicle(id,num){
   if(!isAdmin()) return;
-  const ok=await confirm2(`Delete Truck #${num}?`,'This will also delete all associated records. Cannot be undone.');
+  const ok=await confirm2(`Delete Truck #${num}?`,'This also deletes its brake, yard, tyre, service and mileage records. Cannot be undone. Roadside DOT inspections are kept in the statistics and on the driver\'s record.');
   if(!ok) return; await deleteVehicle(id); showToast('Vehicle deleted','warning');
   if(currentPage==='vehicle') navigate('vehicles'); else render();
 }
@@ -3450,20 +3530,22 @@ function renderVehicleDetail(){
         +'</div><div class="v2-add-foot"><button class="v2-btn-primary" type="button" onclick="doAddDOT(\''+v.id+'\')">'
         +_sv(_IC.check,'2.2')+'Save DOT inspection</button></div></div>');
     }
-    let body='<div class="v2-phone-list">';
-    if(dots.length===0) body+='<div class="v2-override-empty">No DOT inspections recorded</div>';
-    dots.forEach(r=>{
-      const dn=DRIVERS.find(d=>d.id===r.driverId);
-      body+=row('<span class="v2-phone-who" style="flex:1;min-width:0">'
-        +'<span class="v2-phone-who-name">'+fmtDate(r.inspectionDate)+'</span>'
-        +'<span class="v2-phone-who-truck">'+(dn?esc(dn.name):'')+(r.notes?(dn?' &middot; ':'')+esc(r.notes):'')+'</span></span>',
-        '<span class="v2-phone-badge '+(r.result==='pass'?'is-ok':r.result==='violation'?'is-warn':'is-crit')+'">'
-        +String(r.result).toUpperCase()+'</span>'
-        +del(' onclick="doDeleteDOT(\''+r.id+'\')"','DOT inspection'));
-    });
-    body+='</div>';
-    html+=panel('v2-accent-cyan',_IC.hist,'DOT history',dots.length,body);
-    html+='</div>';
+    // The driver's own record comes first and follows him from truck to truck.
+    // Anything else filed on this truck (an earlier driver) is listed under it.
+    const delBtn=r=>del(' onclick="doDeleteDOT(\''+r.id+'\')"','DOT inspection');
+    const mine=driver?dotForDriver(driver.id):[];
+    const others=dots.filter(r=>!driver||r.driverId!==driver.id);
+    html+='<div class="fg-dot-col">';
+    if(driver){
+      html+=panel('v2-accent-cyan',_IC.hist,'DOT record &middot; '+esc(driver.name),mine.length,
+        (mine.length?'<p class="fg-dot-tally">'+dotTallyText(dotTally(mine))+'</p>':'')
+        +'<div class="v2-phone-list">'+(mine.length?mine.map(r=>dotRowHTML(r,{del:delBtn(r)})).join(''):'<div class="v2-override-empty">No DOT inspections recorded for this driver</div>')+'</div>');
+    }
+    if(others.length||!driver){
+      html+=panel('v2-accent-blue',_IC.truck,driver?'Other inspections on this truck':'DOT history on this truck',others.length,
+        '<div class="v2-phone-list">'+(others.length?others.map(r=>dotRowHTML(r,{showDriver:true,showTruck:false,del:delBtn(r)})).join(''):'<div class="v2-override-empty">No DOT inspections recorded</div>')+'</div>');
+    }
+    html+='</div></div>';
   }
 
   // ── PTI ───────────────────────────────────────────────────────────────────
@@ -3553,7 +3635,7 @@ async function doAddUnifiedService(vid){if(!isAdmin())return;const date=document
 async function doAddBrake(vid){if(!isAdmin())return;const date=document.getElementById('b-date').value,notes=document.getElementById('b-notes').value.trim();if(!date){showToast('Select a test date','danger');return;}await addBrakeTest(vid,date,_brakeResult,notes||null);showToast('Brake test saved!','success');render();}
 async function doAddTyre(vid){if(!isAdmin())return;const date=document.getElementById('t-date').value;if(!date){showToast('Select a photo date','danger');return;}const readings=[];AXLES.forEach((axle,ai)=>{axle.sides.forEach(pos=>{const el=document.getElementById(`t-${ai}-${pos}`);if(el)readings.push({axleIndex:ai,position:pos,status:el.value});});});await addTyreRecord(vid,date,readings);showToast('Tyre record saved!','success');render();}
 async function doAddService(vid){if(!isAdmin())return;const date=document.getElementById('svc-date').value,notes=document.getElementById('svc-notes').value.trim();if(!date){showToast('Select a service date','danger');return;}await addServiceRecord(vid,date,_serviceResult,notes||null);showToast('Service record saved!','success');render();}
-async function doAddDOT(vid){if(!isAdmin())return;const date=document.getElementById('d-date').value,driver=document.getElementById('d-driver').value,notes=document.getElementById('d-notes').value.trim();if(!date){showToast('Select an inspection date','danger');return;}await addDOTInspection(vid,driver||null,date,_dotResult,notes||null);showToast('DOT inspection saved!','success');render();}
+async function doAddDOT(vid){if(!isAdmin())return;const date=document.getElementById('d-date').value,driver=document.getElementById('d-driver').value,notes=document.getElementById('d-notes').value.trim();if(!date){showToast('Select an inspection date','danger');return;}const err=await addDOTInspection(vid,driver||null,date,_dotResult,notes||null);if(err){showToast('DOT inspection not saved: '+err,'danger');return;}showToast('DOT inspection saved!','success');render();}
 async function doDeleteMaintenance(id){if(!isAdmin())return;const ok=await confirm2('Delete this service record?','Cannot be undone.');if(!ok)return;await deleteMaintenance(id);showToast('Deleted','warning');render();}
 async function doDeleteBrake(id){if(!isAdmin())return;const ok=await confirm2('Delete this brake test?','Cannot be undone.');if(!ok)return;await deleteBrakeTest(id);showToast('Deleted','warning');render();}
 async function doDeleteTyre(id){if(!isAdmin())return;const ok=await confirm2('Delete this tyre record?','Cannot be undone.');if(!ok)return;await deleteTyreRecord(id);showToast('Deleted','warning');render();}
@@ -4198,12 +4280,34 @@ function renderReports(){
   const _rNow=new Date();
   const _MO=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const _MOF=['January','February','March','April','May','June','July','August','September','October','November','December'];
-  const _dotMS=(y,m)=>{const pfx=y+'-'+String(m+1).padStart(2,'0');const inM=scopeDot.filter(d=>d.inspectionDate&&d.inspectionDate.startsWith(pfx));const tot=inM.length,cln=inM.filter(d=>d.result==='pass').length;return{total:tot,clean:cln,issues:tot-cln,pct:tot>0?Math.round(cln/tot*100):null};};
+  const _dotMS=(y,m)=>{const pfx=y+'-'+String(m+1).padStart(2,'0');const inM=scopeDot.filter(d=>d.inspectionDate&&d.inspectionDate.startsWith(pfx));const tot=inM.length,cln=inM.filter(d=>d.result==='pass').length,oos=inM.filter(d=>d.result==='oos').length;return{total:tot,clean:cln,oos,violation:tot-cln-oos,issues:tot-cln,pct:tot>0?Math.round(cln/tot*100):null};};
   const _cDot=_dotMS(_rNow.getFullYear(),_rNow.getMonth());
   const _tone=p=>p===null?'is-t-none':p>70?'is-t-ok':p>50?'is-t-warn':'is-t-bad';
   const _dotHist=[];for(let _i=1;_i<=12;_i++){let _y=_rNow.getFullYear(),_m=_rNow.getMonth()-_i;while(_m<0){_m+=12;_y--;}_dotHist.push(Object.assign({year:_y,month:_m},_dotMS(_y,_m)));}
 
+  // ── DOT by type (shown under the inspection breakdown) ────────────────────
+  // Same span as the monthly table beside it, so the numbers add up to it.
+  const _d12s=new Date(_rNow.getFullYear(),_rNow.getMonth()-12,1);
+  const _d12=_d12s.getFullYear()+'-'+String(_d12s.getMonth()+1).padStart(2,'0')+'-01';
+  const dot12=scopeDot.filter(r=>r.inspectionDate&&r.inspectionDate>=_d12&&r.inspectionDate<=localToday());
+  const dotBad=dot12.filter(r=>r.result!=='pass');
+  const byType={};
+  dotBad.forEach(r=>dotTypes(r).forEach(k=>{ const x=byType[k]=byType[k]||{n:0,oos:0}; x.n++; if(r.result==='oos') x.oos++; }));
+  const typeRows=Object.keys(byType).sort((a,b)=>(a==='Not stated')-(b==='Not stated')||byType[b].n-byType[a].n||a.localeCompare(b));
+  const _t12=dotTally(dot12);
+  const dotTypeCard='<section class="v2-table-card" aria-label="DOT violations by type">'
+      +'<div class="v2-console-head"><span class="v2-console-ic">'+_sv(_IC.shield)+'</span>'
+      +'<h2>DOT violations by type</h2><span class="v2-console-note">since '+_MO[_d12s.getMonth()]+' '+_d12s.getFullYear()+'</span></div>'
+      +'<div class="v2-bd fg-dot-types">'
+      +(typeRows.length?typeRows.map(k=>bdRow(byType[k].oos?'red':k==='Not stated'?'blue':'amber',
+          k+(byType[k].oos?' <span class="fg-dot-oos">'+byType[k].oos+' OOS</span>':''),byType[k].n,dotBad.length)).join('')
+        :'<span class="v2-cell-dim">No violations in this period.</span>')
+      +'</div>'
+      +'<div class="v2-rep-note"><b>'+dotBad.length+' of '+dot12.length+'</b> inspections had a violation: '+_t12.violation+' violation'+(_t12.violation===1?'':'s')+' and '+_t12.oos+' out of service. '
+      +'One inspection can be several types, so the types add up to more. Read from the notes.</div>'
+    +'</section>';
   html+='<div class="v2-rep-grid">'
+    +'<div class="fg-rep-stack">'
     +'<section class="v2-table-card" aria-label="Inspection log breakdown">'
       +'<div class="v2-console-head"><span class="v2-console-ic">'+_sv(_IC.clip)+'</span>'
       +'<h2>Inspection log breakdown</h2><span class="v2-console-note">'+inWindow.length+' in window</span></div>'
@@ -4217,28 +4321,61 @@ function renderReports(){
       +'<b>'+quickDrivers+' driver'+(quickDrivers===1?'':'s')+'</b> have a median walk-around under '+THOROUGH_ZERO_SEC+'s, '
       +'the threshold the inspection log flags as suspiciously quick.</div>'
     +'</section>'
+    +dotTypeCard
+    +'</div>'
     +'<section class="v2-table-card" aria-label="DOT clean rate">'
       +'<div class="v2-console-head"><span class="v2-console-ic">'+_sv(_IC.clip)+'</span>'
       +'<h2>DOT clean rate &middot; monthly</h2>'
       +'<span class="v2-console-note">'+_MOF[_rNow.getMonth()]+' '+_rNow.getFullYear()+'</span>'
       +'<span class="v2-rep-actions"><span class="v2-rtag">'+scopeDot.length+' total</span></span></div>'
-      +'<div class="v2-table-wrap"><table class="v2-table v2-drv-table"><thead><tr>'
-      +'<th>Month</th><th>Total</th><th>Clean</th><th>Violation</th><th>% clean</th>'
+      +'<div class="v2-table-wrap"><table class="v2-table v2-drv-table fg-dot-months"><thead><tr>'
+      +'<th>Month</th><th>Total</th><th>Clean</th><th>Violation</th><th>OOS</th><th>% clean</th>'
       +'</tr></thead><tbody>';
   if(!_dotHist.some(r=>r.total>0)&&_cDot.total===0){
-    html+='<tr><td colspan="5" style="padding:var(--v2-s8);text-align:center;color:var(--v2-ink-3)">No DOT inspection data yet</td></tr>';
+    html+='<tr><td colspan="6" style="padding:var(--v2-s8);text-align:center;color:var(--v2-ink-3)">No DOT inspection data yet</td></tr>';
   }
-  _dotHist.forEach(r=>{
+  // This month first, once it has something in it: it used to stay off the
+  // table until the month was over.
+  const _dotRows=(_cDot.total?[Object.assign({year:_rNow.getFullYear(),month:_rNow.getMonth(),now:true},_cDot)]:[]).concat(_dotHist);
+  _dotRows.forEach(r=>{
     const t=_tone(r.pct);
-    html+='<tr><td class="v2-cell-strong">'+_MO[r.month]+' '+r.year+'</td>'
+    html+='<tr><td class="v2-cell-strong">'+_MO[r.month]+' '+r.year+(r.now?' <span class="v2-cell-dim">so far</span>':'')+'</td>'
       +'<td class="v2-cell-num">'+r.total+'</td>'
       +'<td class="v2-cell-num">'+(r.clean?'<span class="v2-cell-caught">'+r.clean+'</span>':'<span class="v2-cell-dim">0</span>')+'</td>'
-      +'<td class="v2-cell-num">'+(r.issues?'<span class="v2-cell-never">'+r.issues+'</span>':'<span class="v2-cell-dim">&mdash;</span>')+'</td>'
+      +'<td class="v2-cell-num">'+(r.violation?'<span class="fg-dot-viol">'+r.violation+'</span>':'<span class="v2-cell-dim">&mdash;</span>')+'</td>'
+      +'<td class="v2-cell-num">'+(r.oos?'<span class="v2-cell-never">'+r.oos+'</span>':'<span class="v2-cell-dim">&mdash;</span>')+'</td>'
       +'<td>'+(r.pct!==null
         ?'<span class="v2-meter"><span class="v2-meter-track"><span class="v2-meter-fill '+t+'" style="width:'+r.pct+'%"></span></span><span class="v2-meter-pct '+t+'">'+r.pct+'%</span></span>'
         :'<span class="v2-cell-dim">&mdash;</span>')+'</td></tr>';
   });
   html+='</tbody></table></div></section></div>';
+
+  // ── DOT record by driver ──────────────────────────────────────────────────
+  // Drivers still here only; those who left stay in the totals above.
+  const dotDrivers=(repVehicleId?DRIVERS.filter(d=>scopeVeh.some(v=>v.assignedDriverId===d.id)):DRIVERS)
+    .map(d=>({d,rows:dotForDriver(d.id)})).filter(x=>x.rows.length)
+    .map(x=>Object.assign(x,{t:dotTally(x.rows),truck:VEHICLES.find(v=>v.assignedDriverId===x.d.id)}))
+    .sort((a,b)=>b.t.oos-a.t.oos||b.t.violation-a.t.violation||a.d.name.localeCompare(b.d.name));
+  html+='<section class="v2-table-card v2-rep-section" aria-label="DOT record by driver">'
+      +'<div class="v2-console-head"><span class="v2-console-ic">'+_sv(_IC.vest)+'</span>'
+      +'<h2>DOT record by driver</h2><span class="v2-console-note">Drivers still here &middot; all on file</span>'
+      +'<span class="v2-rep-actions"><span class="v2-rtag">'+dotDrivers.length+' driver'+(dotDrivers.length===1?'':'s')+'</span></span></div>'
+      +'<div class="v2-table-wrap"><table class="v2-table v2-drv-table fg-dot-drivers"><thead><tr>'
+      +'<th>Driver</th><th>Total</th><th>Clean</th><th>Violation</th><th>OOS</th><th>Last</th></tr></thead><tbody>';
+  if(!dotDrivers.length) html+='<tr><td colspan="6" style="padding:var(--v2-s8);text-align:center;color:var(--v2-ink-3)">No DOT inspections on file</td></tr>';
+  dotDrivers.forEach(x=>{
+    const open=dotOpenDriver===x.d.id;
+    html+='<tr class="fg-dot-dr'+(open?' is-open':'')+'"><td>'
+      +'<button type="button" class="fg-dot-btn" aria-expanded="'+open+'" onclick="toggleDotDriver(\''+x.d.id+'\')">'+_sv(_IC.chev,'2')
+        +'<span><b>'+esc(x.d.name)+'</b><small>'+(x.truck?'Truck #'+esc(x.truck.truckNumber):'No truck')+'</small></span></button></td>'
+      +'<td class="v2-cell-num">'+x.t.total+'</td>'
+      +'<td class="v2-cell-num">'+(x.t.clean?'<span class="v2-cell-caught">'+x.t.clean+'</span>':'<span class="v2-cell-dim">0</span>')+'</td>'
+      +'<td class="v2-cell-num">'+(x.t.violation?'<span class="fg-dot-viol">'+x.t.violation+'</span>':'<span class="v2-cell-dim">&mdash;</span>')+'</td>'
+      +'<td class="v2-cell-num">'+(x.t.oos?'<span class="v2-cell-never">'+x.t.oos+'</span>':'<span class="v2-cell-dim">&mdash;</span>')+'</td>'
+      +'<td class="v2-cell-num">'+safetyDate(x.rows[0].inspectionDate)+'</td></tr>';
+    if(open) html+='<tr class="fg-dot-open"><td colspan="6"><div class="v2-phone-list">'+x.rows.map(r=>dotRowHTML(r)).join('')+'</div></td></tr>';
+  });
+  html+='</tbody></table></div></section>';
 
   // ── Roadworthiness + brakes, two up ───────────────────────────────────────
   html+='<div class="v2-rep-grid">'
