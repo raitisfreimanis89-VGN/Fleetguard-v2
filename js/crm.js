@@ -5,10 +5,9 @@
    them ONLY through the database rule functions (crm_log_call, crm_request_docs,
    …), so every screen and the scheduled job apply the same rules.
 
-   Phase 2 scope: Recruiter desk, Pipeline, All drivers, driver profile, manual
-   leads, call results, promised callbacks, documents requested + next-day
-   follow-up. Free leads, outreach, reports and Meta arrive in later phases and
-   their pages say so plainly.
+   Pages: Recruiter desk, Pipeline, All drivers, driver profile, Free leads,
+   Reports, Inactive outreach and Meta feedback (Phase 5, test mode only: a
+   stand-in sender; nothing reaches a driver or Meta), CRM settings.
 
    Uses app.js globals at call time: sb, esc, navigate, currentPage,
    currentVehicleId, isAdmin, isRecruiter, canSeeCrm, pageAllowed, isCrmPage,
@@ -84,16 +83,17 @@
     const q = (t, cols) => sb.from(t).select(cols);
     const res = await Promise.all([
       q('crm_team', 'user_id,display_name,active'),
-      q('crm_drivers', 'id,full_name,phone,state,years_experience,otr_interest,phone_bad,sms_consent,sms_opt_out,email_opt_out,review_with,is_test,created_at'),
-      q('crm_applications', 'id,ref,driver_id,lead_id,source,intake,meta_lead_id,preference,program,received_at,is_test'),
-      q('crm_attempts', 'id,application_id,driver_id,n,owner_id,milestone,milestone_at,status,wants_at,wants_by,qualified_at,qualified_by,appt_at,test_scheduled_at,test_done_at,exit_milestone,exit_at,exit_reason,exit_decided_by,exit_recorded_by,exit_owner_id,return_at,is_free,free_at,free_why,claimed_by,claimed_at,is_test,created_at'),
+      q('crm_drivers', 'id,full_name,phone,email,state,years_experience,otr_interest,phone_bad,sms_consent,sms_opt_out,email_consent,email_opt_out,review_with,is_test,created_at'),
+      q('crm_applications', 'id,ref,driver_id,lead_id,source,intake,meta_lead_id,share_status,preference,program,received_at,is_test'),
+      q('crm_attempts', 'id,application_id,driver_id,n,owner_id,milestone,milestone_at,status,wants_at,wants_by,qualified_at,qualified_by,appt_at,test_scheduled_at,test_done_at,exit_milestone,exit_at,exit_reason,exit_decided_by,exit_recorded_by,exit_owner_id,return_at,is_free,free_at,free_why,claimed_by,claimed_at,outreach_state,is_test,created_at'),
       q('crm_tasks', 'id,attempt_id,driver_id,owner_id,kind,label,due_at,status').eq('status', 'open'),
-      q('crm_settings', 'intake_mode,test_mode,assign_mode,timezone,doc_reminder_hour,test_result_hours,return_days').eq('id', 1).maybeSingle(),
+      q('crm_settings', 'intake_mode,test_mode,assign_mode,timezone,doc_reminder_hour,test_result_hours,return_days,outreach_mode,outreach_cadence,outreach_hour_from,outreach_hour_to,meta_mode,meta_share_website').eq('id', 1).maybeSingle(),
+      q('crm_outreach_messages', 'id,attempt_id,driver_id,channel,day,due_at,status,reason,provider,sent_at').order('due_at', { ascending: false }).limit(2000),
     ]);
     const bad = res.find(r => r.error);
     if (bad) throw bad.error;
-    const [team, drivers, apps, attempts, tasks, settings] = res.map(r => r.data);
-    D = { team: team || [], drivers: drivers || [], apps: apps || [], attempts: attempts || [], tasks: tasks || [], settings: settings || {}, at: Date.now() };
+    const [team, drivers, apps, attempts, tasks, settings, msgs] = res.map(r => r.data);
+    D = { team: team || [], drivers: drivers || [], apps: apps || [], attempts: attempts || [], tasks: tasks || [], settings: settings || {}, msgs: msgs || [], at: Date.now() };
     D.teamName = Object.fromEntries(D.team.map(t => [t.user_id, t.display_name]));
     D.drv = Object.fromEntries(D.drivers.map(d => [d.id, d]));
     D.app = Object.fromEntries(D.apps.map(a => [a.id, a]));
@@ -135,6 +135,36 @@
     if (a.is_free) return ['green', 'Free to claim'];
     return ['amber', 'Inactive · returns ' + (a.return_at ? fmtDate(a.return_at) : '—')];
   }
+
+  /* ── Phase 5: contact permission per channel, outreach and Meta states ── */
+  function chan(d, ch) {
+    if (ch === 'sms') {
+      if (d.phone_bad) return ['red', 'Wrong number'];
+      if (d.sms_opt_out) return ['gray', 'Opted out'];
+      return d.sms_consent ? ['green', 'Consent on file'] : ['amber', 'No consent'];
+    }
+    if (!d.email) return ['gray', 'No email'];
+    if (d.email_opt_out) return ['gray', 'Opted out'];
+    return d.email_consent ? ['green', 'Consent on file'] : ['amber', 'No consent'];
+  }
+  const MSG_ST = { scheduled: ['blue', 'Scheduled'], sent_test: ['green', 'Sent (test)'], suppressed: ['gray', 'Cancelled'], failed: ['red', 'Failed'] };
+  const chName = (ch, day) => (day != null ? 'Day ' + day + ' ' : '') + (ch === 'sms' ? 'text' : 'email');
+  function outState(a) {
+    const mode = D.settings.outreach_mode || 'off';
+    if (a.status === 'closed') return ['red', 'Excluded · closed by VGN'];
+    if (a.claimed_by) return ['gray', 'Stopped · claimed by ' + a.claimed_by];
+    switch (a.outreach_state) {
+      case 'enrolled': return ['blue', 'In sequence'];
+      case 'stopped': return ['gray', 'Stopped'];
+      case 'not_eligible': return ['amber', 'Not eligible'];
+      case 'excluded': return ['red', 'Excluded'];
+    }
+    if (!a.is_test) return ['gray', 'Waits for live sending'];
+    return mode === 'test' ? ['blue', 'Starts at the next job run'] : ['gray', 'Outreach is off'];
+  }
+  const isAdminNow = () => typeof isAdmin === 'function' && isAdmin();
+  const ELIG = { ready: 'green', withheld: 'amber', needs_match: 'amber', internal: 'gray' };
+  const DELIV = { pending: ['gray', 'Not sent'], failed: ['red', 'Failed'], accepted_test: ['green', 'Accepted (test)'] };
 
   function nextAction(a) {
     if (a.status !== 'open') return '—';
@@ -279,7 +309,7 @@
       ? '<button class="v2-btn-ghost" type="button" data-crm-act="transfer" data-id="' + h(a.id) + '">' + IC.swap + 'Transfer</button><button class="v2-btn-primary" type="button" data-crm-act="call" data-id="' + h(a.id) + '">' + IC.phone + 'Log call</button>'
       : canClaim ? '<button class="v2-btn-primary" type="button" data-crm-act="claim" data-id="' + h(a.id) + '">' + IC.claim + 'Claim lead</button>'
       : canReply ? '<button class="v2-btn-ghost" type="button" data-crm-act="reply" data-id="' + h(a.id) + '">Driver got back in touch</button>' : '';
-    let o = '<nav class="crm-crumb" aria-label="Breadcrumb"><a href="#/crm/' + h(S.from) + '" data-crm-go="' + h(PAGE_OF[S.from] || 'crm-drivers') + '">‹ ' + h(({ desk: 'Recruiter desk', pipeline: 'Pipeline', drivers: 'All drivers', free: 'Free leads', reports: 'Recruiting reports' })[S.from] || 'All drivers') + '</a></nav>';
+    let o = '<nav class="crm-crumb" aria-label="Breadcrumb"><a href="#/crm/' + h(S.from) + '" data-crm-go="' + h(PAGE_OF[S.from] || 'crm-drivers') + '">‹ ' + h(({ desk: 'Recruiter desk', pipeline: 'Pipeline', drivers: 'All drivers', free: 'Free leads', reports: 'Recruiting reports', outreach: 'Inactive outreach', meta: 'Meta feedback' })[S.from] || 'All drivers') + '</a></nav>';
     o += head(h(d.full_name) + testTag(d), sub, actions);
     if (d.phone_bad) o += '<div class="crm-banner is-bad"><b>Wrong number:</b> ' + h(fmtPhone(d.phone)) + ' — calls and texts are blocked. <button class="crm-link" type="button" data-crm-act="fix-phone" data-id="' + h(d.id) + '">Correct the number</button></div>';
     if (d.review_with && D.drv[d.review_with]) o += '<div class="crm-banner is-warn"><b>Needs review:</b> same phone as <a href="' + profileHref(d.review_with) + '" data-crm-driver="' + h(d.review_with) + '" data-from="drivers">' + h(D.drv[d.review_with].full_name) + '</a>. Not merged automatically.</div>';
@@ -328,13 +358,26 @@
       else b += '<p class="crm-note crm-mt">Back in the free queue on ' + h(a.return_at ? fmtDate(a.return_at) : '—') + ' (day ' + h(D.settings.return_days || 30) + '), or as soon as the driver gets back in touch.</p><button class="v2-btn-ghost" type="button" data-crm-act="reply" data-id="' + h(a.id) + '">Driver got back in touch</button>';
       right += panel(a.status === 'closed' ? 'v2-accent-red' : 'v2-accent-amber', 'Attempt ended', null, b);
     }
+    const cs = chan(d, 'sms'), ce = chan(d, 'email'), consents = p && p.consent ? p.consent : [];
     right += panel('v2-accent-cyan', 'Contact', null,
       '<div class="crm-kv"><span>Phone</span><b>' + h(fmtPhone(d.phone)) + (d.phone_bad ? ' ' + pill('red', 'Wrong number') : '') + '</b></div>'
-      + '<div class="crm-kv"><span>Automated texts</span>' + (d.sms_consent ? (d.sms_opt_out ? pill('gray', 'Opted out') : pill('green', 'Consent on file')) : pill('amber', 'No written consent')) + '</div>'
+      + '<div class="crm-kv"><span>Automated texts</span><span>' + pill(cs[0], cs[1]) + ' <button class="crm-link" type="button" data-crm-act="contact" data-id="' + h(d.id) + '" data-ch="sms">Change</button></span></div>'
+      + '<div class="crm-kv"><span>Email' + (d.email ? '<small class="crm-sub">' + h(d.email) + '</small>' : '') + '</span><span>' + pill(ce[0], ce[1]) + ' <button class="crm-link" type="button" data-crm-act="contact" data-id="' + h(d.id) + '" data-ch="email">' + (d.email ? 'Change' : 'Add') + '</button></span></div>'
+      + (consents.length ? '<details class="crm-mt"><summary class="crm-note">Consent history (' + consents.length + ')</summary><ul class="crm-act">' + consents.map(c => '<li><span class="crm-act-when">' + h(fmtDT(c.at)) + '</span><span class="crm-act-what">' + h((c.channel === 'sms' ? 'Texts' : 'Email') + ': ' + ({ consent: 'consent given', optin: 'opted back in', optout: 'opted out' }[c.change] || c.change)) + '<small>' + h(c.source) + ' · ' + h(c.by_name) + '</small></span></li>').join('') + '</ul></details>' : '')
       + '<p class="crm-note">Call and text from Google Voice as today, then log the result here.</p>'
       + (d.phone_bad ? '' : '<button class="crm-link" type="button" data-crm-act="fix-phone" data-id="' + h(d.id) + '">Change number</button>'));
+    if (!open || D.msgs.some(m => m.driver_id === d.id)) {
+      const os = outState(a), ms = D.msgs.filter(m => m.attempt_id === a.id).sort((x, y) => x.day - y.day || (x.channel > y.channel ? 1 : -1));
+      const simOk = a.is_test && a.status === 'inactive' && !a.claimed_by && D.settings.outreach_mode === 'test';
+      right += panel('v2-accent-blue', 'Inactive outreach', null,
+        '<div class="crm-kv"><span>This attempt</span>' + pill(os[0], os[1]) + '</div>'
+        + (ms.length ? '<ul class="crm-tasks">' + ms.map(m => { const st = MSG_ST[m.status] || ['gray', m.status]; return '<li><span>' + h(chName(m.channel, m.day)) + '<small>' + h(m.sent_at ? 'sent ' + fmtDT(m.sent_at) : 'due ' + fmtDT(m.due_at)) + (m.reason ? ' · ' + h(m.reason) : '') + '</small></span>' + pill(st[0], st[1]) + '</li>'; }).join('') + '</ul>'
+          : '<p class="crm-note">' + (a.status === 'closed' ? 'Closed by VGN: never contacted automatically.' : open ? 'Only after an attempt ends.' : !a.is_test ? 'Real drivers get automated messages only once live sending exists (not yet).' : 'No messages scheduled.') + '</p>')
+        + '<div class="crm-btnrow crm-mt"><button class="v2-btn-ghost" type="button" data-crm-act="out-preview" data-id="' + h(a.id) + '">Preview the messages</button>'
+        + (simOk ? '<button class="v2-btn-ghost" type="button" data-crm-act="out-sim" data-kind="reply" data-id="' + h(a.id) + '">Simulate a reply</button><button class="v2-btn-ghost" type="button" data-crm-act="out-sim" data-kind="stop" data-id="' + h(a.id) + '">Simulate STOP</button>' : '') + '</div>');
+    }
     right += panel('v2-accent-green', 'Driver wants to proceed', a.wants_at ? 'Recorded' : null,
-      a.wants_at ? '<p class="crm-note">Recorded by ' + h(a.wants_by || '—') + ' on ' + h(fmtDate(a.wants_at)) + '. This is the proposed Meta pre-screen signal; nothing is sent to Meta until Phase 5.</p>'
+      a.wants_at ? '<p class="crm-note">Recorded by ' + h(a.wants_by || '—') + ' on ' + h(fmtDate(a.wants_at)) + '. The <a href="#/crm/meta" data-crm-go="crm-meta">Meta feedback</a> page shows whether it may be shared (test mode: nothing reaches Meta).</p>'
         : '<p class="crm-note">Record it only after the driver hears the OTR lease position and agrees to continue, before screening.</p>');
     if (open) right += panel('v2-accent-red', 'Record an outcome', null, '<p class="crm-note">If this attempt ends, record who decided, the reason and the stage where it ended. A missed call alone never closes it.</p><button class="v2-btn-ghost crm-mt" type="button" data-crm-act="end" data-id="' + h(a.id) + '">End this attempt</button>');
     o += '<div class="crm-grid-2 crm-profile"><div class="crm-stack">' + left + '</div><div class="crm-stack">' + right + '</div></div>';
@@ -343,12 +386,13 @@
   async function loadProfile(driverId) {
     if (profileCache[driverId]) return profileCache[driverId];
     const ids = attemptsOf(driverId).map(a => a.id);
-    const [acts, ms] = await Promise.all([
+    const [acts, ms, consent] = await Promise.all([
       sb.from('crm_activities').select('id,attempt_id,at,actor_name,kind,body').eq('driver_id', driverId).order('at', { ascending: false }).limit(300),
       ids.length ? sb.from('crm_attempt_milestones').select('attempt_id,milestone,at,by_name').in('attempt_id', ids).order('at', { ascending: true }) : Promise.resolve({ data: [] }),
+      sb.from('crm_consent_log').select('channel,change,source,at,by_name').eq('driver_id', driverId).order('at', { ascending: false }).limit(50),
     ]);
     if (acts.error || ms.error) throw (acts.error || ms.error);
-    return (profileCache[driverId] = { acts: acts.data || [], ms: ms.data || [] });
+    return (profileCache[driverId] = { acts: acts.data || [], ms: ms.data || [], consent: consent.error ? [] : (consent.data || []) });
   }
 
   /* ════════════════════════ FREE LEADS ════════════════════════ */
@@ -503,10 +547,98 @@
       + '<div class="v2-table-wrap"><table class="v2-table crm-table"><thead><tr>' + head2 + '</tr></thead><tbody>' + (rows || '<tr><td colspan="8" class="crm-empty">Nobody.</td></tr>') + '</tbody></table></div></section>';
   }
 
-  /* ════════════════════════ LATER-PHASE PAGES (honest) ════════════════════════ */
-  function later(title, phase, what) {
-    return head(h(title), 'Arrives in ' + phase) + '<div class="crm-banner"><b>Not built yet.</b> ' + what + '</div>';
+  /* ════════════════════════ INACTIVE OUTREACH (Phase 5, test mode) ════════════════════════ */
+  function cadenceText(s) { return (s.outreach_cadence || []).map(c => chName(c.ch, c.day)).join(' · ') || '—'; }
+  function hoursText(s) { return (s.outreach_hour_from != null ? s.outreach_hour_from : 9) + ':00–' + (s.outreach_hour_to != null ? s.outreach_hour_to : 18) + ':00 Chicago time'; }
+  function outreachBanner(s) {
+    return (s.outreach_mode === 'test'
+      ? '<div class="crm-banner is-test"><b>Test mode.</b> A stand-in sender marks messages “sent (test)”. No text or email reaches anyone, and only TEST records take part. Real drivers wait for live sending.</div>'
+      : '<div class="crm-banner"><b>Outreach is off.</b> Nothing is scheduled or sent. ' + (isAdminNow() ? 'Switch it to test mode in <a href="#/crm/settings" data-crm-go="crm-settings">CRM settings</a>.' : 'An admin can switch it to test mode.') + '</div>');
   }
+  function outreach() {
+    const s = D.settings, now = Date.now();
+    const inact = D.attempts.filter(a => a.status === 'inactive' && !a.claimed_by).sort((a, b) => T(b.exit_at) - T(a.exit_at));
+    const enrolled = D.attempts.filter(a => a.outreach_state === 'enrolled' && a.status === 'inactive' && !a.claimed_by).length;
+    const next7 = D.msgs.filter(m => m.status === 'scheduled' && T(m.due_at) < now + 7 * DAY).length;
+    const sent30 = D.msgs.filter(m => m.status === 'sent_test' && m.sent_at && T(m.sent_at) > now - 30 * DAY).length;
+    const cancel30 = D.msgs.filter(m => m.status === 'suppressed' && T(m.due_at) > now - 30 * DAY).length;
+    let o = head('Inactive outreach', 'Automatic texts and emails to drivers whose attempt ended (never VGN-closed), until they reply, get claimed or opt out.',
+      isAdminNow() && s.outreach_mode === 'test' ? '<button class="v2-btn-ghost" type="button" data-crm-act="out-tick">Run the job now</button>' : '');
+    o += outreachBanner(s);
+    o += '<div class="crm-tiles">' + tile('v2-accent-blue', enrolled, 'In a sequence', 'TEST records only', true) + tile('v2-accent-cyan', next7, 'Scheduled', 'Next 7 days')
+      + tile('v2-accent-green', sent30, 'Sent (test)', 'Last 30 days') + tile('v2-accent-amber', cancel30, 'Cancelled', 'Reply, claim, opt-out…') + '</div>';
+    const rows = inact.map(a => {
+      const d = D.drv[a.driver_id], os = outState(a), cs = chan(d, 'sms'), ce = chan(d, 'email');
+      const nx = D.msgs.filter(m => m.attempt_id === a.id && m.status === 'scheduled').sort((x, y) => T(x.due_at) - T(y.due_at))[0];
+      return '<tr data-crm-driver="' + h(d.id) + '" data-from="outreach" tabindex="0"><td>' + whoCell(d, h(reasonLabel(a.exit_reason)) + ' · ended ' + h(fmtDate(a.exit_at))) + '</td><td>' + pill(os[0], os[1]) + '</td>'
+        + '<td>' + pill(cs[0], cs[1]) + '</td><td>' + pill(ce[0], ce[1]) + '</td><td>' + (nx ? h(chName(nx.channel, nx.day)) + '<small class="crm-sub">' + h(fmtDT(nx.due_at)) + '</small>' : '<span class="crm-note">—</span>') + '</td></tr>';
+    }).join('') || '<tr><td colspan="5" class="crm-empty">No inactive drivers right now.</td></tr>';
+    o += '<section class="v2-table-card"><div class="crm-block-head"><h2>Inactive drivers</h2><span class="crm-note">' + plural(inact.length, 'driver') + ' · not claimed back</span></div>'
+      + '<div class="v2-table-wrap"><table class="v2-table crm-table"><thead><tr><th>Driver</th><th>Outreach</th><th>Texts</th><th>Email</th><th>Next message</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
+    const f = S.outFilter || 'all';
+    const log = D.msgs.filter(m => f === 'all' || m.status === f).slice().sort((x, y) => T(y.sent_at || y.due_at) - T(x.sent_at || x.due_at)).slice(0, 100);
+    const lrows = log.map(m => {
+      const d = D.drv[m.driver_id], st = MSG_ST[m.status] || ['gray', m.status];
+      return '<tr data-crm-driver="' + h(m.driver_id) + '" data-from="outreach" tabindex="0"><td>' + h(fmtDT(m.sent_at || m.due_at)) + '<small class="crm-sub">' + (m.sent_at ? 'sent' : 'due') + '</small></td><td><b>' + h(d ? d.full_name : '—') + '</b>' + testTag(d) + '</td><td>' + h(chName(m.channel, m.day)) + '</td><td>' + pill(st[0], st[1]) + (m.reason ? '<small class="crm-sub">' + h(m.reason) + '</small>' : '') + '</td><td>' + h(m.provider === 'fake' ? 'Stand-in (test)' : m.provider || '—') + '</td></tr>';
+    }).join('') || '<tr><td colspan="5" class="crm-empty">No messages yet.</td></tr>';
+    o += '<section class="v2-table-card crm-mt2"><div class="crm-block-head"><h2>Delivery log</h2>' + seg('out-filter', [['all', 'All'], ['scheduled', 'Scheduled'], ['sent_test', 'Sent (test)'], ['suppressed', 'Cancelled']], f) + '</div>'
+      + '<div class="v2-table-wrap"><table class="v2-table crm-table"><thead><tr><th>When</th><th>Driver</th><th>Message</th><th>Status</th><th>Sender</th></tr></thead><tbody>' + lrows + '</tbody></table></div>'
+      + '<div class="crm-foot"><b>Checked again right before each message.</b> A reply, a claim, a new attempt, an opt-out, a wrong number or VGN closing the driver cancels what is still queued. Each message has one fixed key, so a repeat run never sends it twice.</div></section>';
+    o += '<div class="crm-grid-even crm-mt2">' + panel('v2-accent-blue', 'How the sequence works', null,
+        '<div class="crm-kv"><span>Cadence after the attempt ends</span><b>' + h(cadenceText(s)) + '</b></div><div class="crm-kv"><span>Sending hours</span><b>' + h(hoursText(s)) + '</b></div>'
+        + '<div class="crm-kv"><span>Day ' + h(s.return_days || 30) + '</span><b>Back in the free queue</b></div>'
+        + '<p class="crm-note crm-mt">Texts need written consent; email needs an address and consent. Every consent and opt-out is stored with its source, who recorded it and when. A message that missed its day is cancelled, not sent late.</p>')
+      + panel('v2-accent-amber', 'Before real messages can go', null,
+        '<ul class="crm-ol"><li>A business SMS provider with A2P 10DLC registration. Never the Google Voice line.</li><li>An email provider with VGN’s sending domain.</li><li>VGN approves the message wording (shown in “Preview the messages” on a profile).</li><li>A separate go-ahead. Live sending cannot be switched on from this screen.</li></ul>')
+      + '</div>';
+    return o;
+  }
+
+  /* ════════════════════════ META FEEDBACK (Phase 5, test mode) ════════════════════════ */
+  const M = { list: null, loading: false, err: null };
+  async function loadMeta() {
+    if (M.loading) return; M.loading = true;
+    const { data, error } = await sb.rpc('crm_meta_list');
+    M.loading = false; M.err = error ? (error.message || 'Could not load.') : null; M.list = error ? [] : (data || []);
+    if (_page === 'crm-meta') draw();
+  }
+  function metaPage() {
+    const s = D.settings;
+    let o = head('Meta feedback', 'Tells Meta which ad leads became “Driver wants to proceed”, so ads find more drivers like them. Screening, MVR and VGN qualification are never shared.');
+    o += s.meta_mode === 'test'
+      ? '<div class="crm-banner is-test"><b>Test mode.</b> “Send (test)” checks the event and records a stand-in receipt. Nothing reaches Meta.</div>'
+      : '<div class="crm-banner"><b>Meta feedback is off.</b> Events are still recorded, but nothing can be sent, not even as a test.</div>';
+    if (M.list == null) { loadMeta(); return o + '<p class="crm-note">Loading…</p>'; }
+    if (M.err) return o + '<div class="crm-banner is-bad"><b>Could not load events.</b> ' + h(M.err) + '</div>';
+    const cnt = k => M.list.filter(e => e.eligibility && e.eligibility.code === k).length;
+    o += '<div class="crm-tiles">' + tile('v2-accent-green', cnt('ready'), 'Ready to share', 'Permission + match data', true)
+      + tile('v2-accent-amber', cnt('withheld') + cnt('needs_match'), 'Held back', 'Permission or match data missing')
+      + tile('v2-accent-blue', cnt('internal'), 'Internal only', 'Job boards, phone, referrals')
+      + tile('v2-accent-cyan', M.list.filter(e => e.delivery === 'accepted_test').length, 'Accepted (test)', 'Stand-in receipts') + '</div>';
+    const rows = M.list.map(e => {
+      const el = e.eligibility || {}, dv = DELIV[e.delivery] || ['gray', e.delivery], ready = el.code === 'ready';
+      const btns = (ready && e.delivery !== 'accepted_test' && s.meta_mode === 'test' ? '<button class="crm-btn-soft" type="button" data-crm-act="meta-send" data-id="' + h(e.id) + '">Send (test)</button><button class="crm-link" type="button" data-crm-act="meta-send" data-fail="1" data-id="' + h(e.id) + '">Simulate a failure</button>' : '')
+        + '<button class="crm-link" type="button" data-crm-act="meta-payload" data-id="' + h(e.id) + '">' + (el.code === 'internal' ? 'Fields (never sent)' : 'Fields to be sent') + '</button>';
+      return '<tr><td><a class="crm-a" href="' + profileHref(e.driver_id) + '" data-crm-driver="' + h(e.driver_id) + '" data-from="meta"><b>' + h(e.driver) + '</b></a><small class="crm-sub">' + h(e.ref) + ' · ' + h(e.source) + ' · ' + h(e.intake === 'form' ? 'website' : 'manual') + '</small></td>'
+        + '<td>' + h(e.event_type === 'Lead' ? 'Lead (Instant Form)' : 'Driver wants to proceed') + '<small class="crm-sub">' + h(fmtDT(e.event_time)) + '</small></td>'
+        + '<td>' + pill(ELIG[el.code] || 'gray', el.code === 'ready' ? 'Ready' : el.code === 'internal' ? 'Internal only' : el.code === 'needs_match' ? 'Needs match data' : 'Withheld') + '<small class="crm-sub">' + h(el.label || '') + '</small></td>'
+        + '<td>' + pill(dv[0], dv[1]) + (e.tries ? '<small class="crm-sub">' + (e.tries + (e.tries === 1 ? ' try' : ' tries')) + (e.last_error ? ' · ' + h(e.last_error) : '') + (e.test_receipt ? ' · ' + h(e.test_receipt) : '') + '</small>' : '') + '</td>'
+        + '<td class="crm-actions-cell">' + btns + '</td></tr>';
+    }).join('') || '<tr><td colspan="5" class="crm-empty">No events yet. One appears when a recruiter records “Driver wants to proceed”, or when a Meta Instant Form lead is added with its lead ID.</td></tr>';
+    o += '<section class="v2-table-card"><div class="crm-block-head"><h2>Events</h2><span class="crm-note">One per application and event type. The event ID never changes, so a retry cannot count twice.</span></div>'
+      + '<div class="v2-table-wrap"><table class="v2-table crm-table"><thead><tr><th>Driver</th><th>Event</th><th>May it be shared?</th><th>Delivery</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
+    o += '<div class="crm-grid-even crm-mt2">' + panel('v2-accent-blue', 'What may leave, and when', null,
+        '<div class="crm-set"><h3>Only these fields</h3><p>Event name, time and ID; the phone number as a one-way SHA-256 hash; the Meta click/browser ID or Instant Form lead ID. Never the name, the plain phone, notes, screening, MVR or qualification.</p></div>'
+        + '<div class="crm-set"><h3>Meta Instant Form leads</h3><p>Shared, matched by the lead ID entered with the lead.</p></div>'
+        + '<div class="crm-set"><h3>Website applications</h3><p>' + (s.meta_share_website ? pill('green', 'VGN confirmed') : pill('amber', 'Waiting for VGN')) + ' Shared only after VGN confirms the site’s privacy notice covers it, and only with a Meta click or browser ID.</p></div>'
+        + '<div class="crm-set"><h3>Indeed, Craigslist, phone, referrals</h3><p>Recorded for VGN’s own reports. Never sent to Meta.</p></div>')
+      + panel('v2-accent-amber', 'Still to check with real data', null,
+        '<div class="crm-kv"><span>Real receipt from Meta</span>' + pill('amber', 'Pending') + '</div><div class="crm-kv"><span>Match quality in Events Manager</span>' + pill('amber', 'Pending') + '</div><div class="crm-kv"><span>Ad optimisation on this signal</span>' + pill('amber', 'Pending') + '</div>'
+        + '<p class="crm-note crm-mt">These need VGN’s Meta dataset ID and a Conversions API token stored on the server, a small sender, and a separate go-ahead. Live sending cannot be switched on from this screen.</p>')
+      + '</div>';
+    return o;
+  }
+
   function settings() {
     const s = D.settings, admin = typeof isAdmin === 'function' && isAdmin();
     const mode = { off: ['gray', 'Off'], test_only: ['amber', 'Test leads only'], all: ['green', 'All website applications'] }[s.intake_mode] || ['gray', s.intake_mode];
@@ -524,8 +656,16 @@
         + h(s.test_result_hours || 48) + ' hours after the test was completed. An ended (not VGN-closed) attempt returns to the free queue on day ' + h(s.return_days || 30) + ', or as soon as the driver gets back in touch.</p></div>')
       + panel('v2-accent-amber', 'Integrations', null,
         '<div class="crm-set"><h3>Website intake</h3>' + pill(mode[0], mode[1]) + (s.test_mode ? ' ' + pill('amber', 'Test mode on') : '') + '</div>'
-        + '<div class="crm-set"><h3>Phone and messaging</h3><p>Google Voice for recruiter calls. Automated texts need a business provider (Phase 5).</p></div>'
-        + '<div class="crm-set"><h3>Meta Conversions API</h3><p>Phase 5, test mode first.</p></div>')
+        + '<div class="crm-set"><h3>Phone</h3><p>Google Voice for recruiter calls and Ray’s new-lead texts, unchanged.</p></div>'
+        + '<div class="crm-set"><h3>Inactive outreach</h3>' + (admin
+          ? '<select class="v2-select" data-crm-change="outreach_mode" aria-label="Inactive outreach">' + [['off', 'Off'], ['test', 'Test mode: stand-in sender, TEST records only']].map(x => '<option value="' + x[0] + '"' + (x[0] === s.outreach_mode ? ' selected' : '') + '>' + h(x[1]) + '</option>').join('') + '</select>'
+          : '<p>' + pill(s.outreach_mode === 'test' ? 'amber' : 'gray', s.outreach_mode === 'test' ? 'Test mode' : 'Off') + '</p>')
+        + '<p>' + h(cadenceText(s)) + ', between ' + h(hoursText(s)) + '. Live sending: not available. It needs a business SMS provider with A2P 10DLC registration, an email provider, approved wording and a separate go-ahead.</p></div>'
+        + '<div class="crm-set"><h3>Meta feedback</h3>' + (admin
+          ? '<select class="v2-select" data-crm-change="meta_mode" aria-label="Meta feedback">' + [['off', 'Off'], ['test', 'Test mode: stand-in receipts']].map(x => '<option value="' + x[0] + '"' + (x[0] === s.meta_mode ? ' selected' : '') + '>' + h(x[1]) + '</option>').join('') + '</select>'
+            + '<label class="crm-check crm-mt"><input type="checkbox" data-crm-change="meta_share_website"' + (s.meta_share_website ? ' checked' : '') + '/> VGN confirmed the website’s privacy notice allows sharing application events with Meta</label>'
+          : '<p>' + pill(s.meta_mode === 'test' ? 'amber' : 'gray', s.meta_mode === 'test' ? 'Test mode' : 'Off') + ' ' + (s.meta_share_website ? pill('green', 'Website sharing confirmed') : pill('gray', 'Website sharing not confirmed')) + '</p>')
+        + '<p>Live sending: not available. It needs VGN’s Meta dataset ID and a Conversions API token stored on the server, and a separate go-ahead.</p></div>')
       + '</div>';
     return o;
   }
@@ -692,6 +832,38 @@
         + field('What did they say? (optional)', '<textarea class="v2-input" name="text" rows="2" maxlength="300"></textarea>'),
       ok: 'Release to free queue', onOk: v => call('crm_record_reply', { p_attempt: attId, p_text: v.text || null, p_reply_id: null }) });
   }
+  /* Phase 5: contact permission, message preview, Meta fields */
+  function contactModal(driverId, ch) {
+    const d = D.drv[driverId], sms = ch === 'sms';
+    const opts = sms ? [['yes', 'Driver agreed to automated texts'], ['no', 'Driver opted out of texts']]
+      : [['save', 'Only save the address'], ['yes', 'Driver agreed to emails'], ['no', 'Driver opted out of emails']];
+    const on = sms ? (d.sms_consent && !d.sms_opt_out ? 'no' : 'yes') : (!d.email ? 'save' : d.email_consent && !d.email_opt_out ? 'no' : 'yes');
+    openModal({ title: (sms ? 'Automated texts · ' : 'Email · ') + h(d.full_name),
+      body: (sms ? '<p class="crm-note">Phone ' + h(fmtPhone(d.phone)) + '. Automated texts go out only with the driver’s written consent. A STOP reply or an opt-out cancels the queued texts at once.</p>'
+          : field('Email address', '<input class="v2-input" type="email" name="email" maxlength="120" autocomplete="off" value="' + h(d.email || '') + '"/>'))
+        + '<div class="crm-radios crm-radios-col" role="radiogroup" aria-label="Permission">' + opts.map(x => '<label class="crm-chip-radio"><input type="radio" name="choice" value="' + x[0] + '"' + (x[0] === on ? ' checked' : '') + '/><span>' + h(x[1]) + '</span></label>').join('') + '</div>'
+        + '<div data-show="src">' + field('Where did this come from?', '<input class="v2-input" name="src" maxlength="200" autocomplete="off" placeholder="e.g. driver said on the phone, Dec 4"/>', 'Kept as evidence with your name and the time.') + '</div>',
+      ok: 'Save',
+      onChange: f => { f.querySelector('[data-show=src]').hidden = f.choice.value === 'save'; },
+      validate: v => (!sms && v.choice !== 'no' && !String(v.email || '').trim()) ? 'Enter the email address.'
+        : (!sms && v.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v.email).trim())) ? 'That email address does not look right.'
+        : (v.choice !== 'save' && !String(v.src || '').trim()) ? 'Say where this came from.' : null,
+      onOk: v => call('crm_set_contact', { p_driver: driverId, p_channel: ch, p_allowed: v.choice === 'save' ? null : v.choice === 'yes', p_source: v.choice === 'save' ? null : String(v.src).trim(), p_email: sms ? null : (String(v.email || '').trim() || null) }),
+    });
+  }
+  async function previewModal(attId) {
+    const r = await call('crm_outreach_preview', { p_attempt: attId });
+    if (r.error) { toast(r.error, true); return; }
+    const a = D.attempts.find(x => x.id === attId), d = D.drv[a.driver_id];
+    const blk = (label, x, sms) => '<div class="crm-set"><h3>' + label + ' ' + (x.block ? pill('amber', 'Would not send: ' + x.block) : pill('green', 'Allowed now')) + '</h3>'
+      + (x.body ? '<pre class="crm-pre">' + h(x.body) + '</pre>' + (sms ? '<small class="crm-note">' + x.body.length + ' of 153 characters (one text)</small>' : '') : '') + '</div>';
+    infoModal('Messages · ' + h(d.full_name), '<p class="crm-note">Draft wording for VGN to approve. Test mode sends nothing.</p>' + blk('Text', r.sms || {}, true) + blk('Email', r.email || {}, false));
+  }
+  function payloadModal(evId) {
+    const e = (M.list || []).find(x => x.id === evId); if (!e) return;
+    const el = e.eligibility || {};
+    infoModal('Event ' + h(e.id), '<p class="crm-note">' + h(el.label || '') + '</p><p class="crm-note">The complete set of fields' + (el.code === 'internal' ? ' that would be built. This event is internal only and is never sent.' : ' a real sender would send. The phone is a one-way hash; no name, notes or screening results.') + '</p><pre class="crm-pre">' + h(JSON.stringify(e.payload, null, 2)) + '</pre>');
+  }
   async function claimFlow(attId) {
     const a = D.attempts.find(x => x.id === attId);
     const finish = async r => { if (r.error) { toast(r.error, true); await refresh(); return; } toast(r.msg); await refresh(); openDriver(a.driver_id, S.from === 'free' ? 'free' : 'drivers'); };
@@ -708,6 +880,7 @@
   async function render(c, page) {
     _c = c; _page = page;
     if (page === 'crm-reports') { R.cache = {}; R.loading = {}; }   // always fresh numbers when the page opens
+    if (page === 'crm-meta') M.list = null;
     const seq = ++_seq;
     if (!D) c.innerHTML = '<div class="v2-region crm-root"><div class="v2-page-head"><h1>CRM</h1><p>Loading…</p></div></div>';
     try { await load(false); } catch (e) {
@@ -726,14 +899,14 @@
     const html = p === 'crm-desk' ? desk() : p === 'crm-pipeline' ? pipeline() : p === 'crm-drivers' ? drivers() : p === 'crm-driver' ? profile(profileCache[S.driverId])
       : p === 'crm-settings' ? settings()
       : p === 'crm-free' ? freeLeads()
-      : p === 'crm-outreach' ? later('Inactive outreach', 'Phase 5', 'Automated SMS and email to inactive drivers with consent, in test mode first, through a business messaging provider, never the Google Voice line.')
+      : p === 'crm-outreach' ? outreach()
       : p === 'crm-reports' ? reports()
-      : p === 'crm-meta' ? later('Meta feedback', 'Phase 5', 'The “Driver wants to proceed” signal is already recorded on each profile. Sending it to Meta, test receipts first, comes in Phase 5.')
+      : p === 'crm-meta' ? metaPage()
       : desk();
     _c.innerHTML = '<div class="v2-region crm-root">' + html + '</div>';
     const t = document.getElementById('page-title'); if (t) t.textContent = title(p);
   }
-  async function refresh() { profileCache = {}; R.cache = {}; R.loading = {}; await load(true); if (_page) { draw(); if (_page === 'crm-driver' && S.driverId) { try { await loadProfile(S.driverId); draw(); } catch (e) { } } } }
+  async function refresh() { profileCache = {}; R.cache = {}; R.loading = {}; M.list = null; await load(true); if (_page) { draw(); if (_page === 'crm-driver' && S.driverId) { try { await loadProfile(S.driverId); draw(); } catch (e) { } } } }
   function title(p) {
     if (p === 'crm-driver') { const d = D && D.drv[S.driverId]; return 'CRM · ' + (d ? d.full_name : 'Driver'); }
     return (typeof PAGE_TITLES !== 'undefined' && PAGE_TITLES[p]) || 'CRM';
@@ -792,6 +965,13 @@
     'rep-intake': el => { R.intake = el.dataset.v; R.pick = null; draw(); },
     'rep-week': el => { R.week = addDays(R.week, 7 * +el.dataset.v, 0, 0); R.pick = null; draw(); },
     'rep-pick': el => { R.pick = el.dataset.v ? { id: el.dataset.v } : null; draw(); },
+    contact: el => contactModal(el.dataset.id, el.dataset.ch),
+    'out-preview': async el => { el.disabled = true; await previewModal(el.dataset.id); el.disabled = false; },
+    'out-sim': async el => { el.disabled = true; const r = await call('crm_outreach_simulate', { p_attempt: el.dataset.id, p_kind: el.dataset.kind, p_text: null }); toast(r.error || r.msg, !!r.error); await refresh(); },
+    'out-tick': async el => { el.disabled = true; const r = await call('crm_outreach_tick', {}); toast(r.error || ('Job ran: ' + (r.outreach_enrolled || 0) + ' enrolled, ' + (r.outreach_sent_test || 0) + ' sent (test), ' + (r.outreach_suppressed || 0) + ' cancelled.'), !!r.error); await refresh(); },
+    'out-filter': el => { S.outFilter = el.dataset.v; draw(); },
+    'meta-send': async el => { el.disabled = true; const r = await call('crm_meta_send_test', { p_event: el.dataset.id, p_simulate_failure: !!el.dataset.fail }); toast(r.error || r.msg, !!r.error); M.list = null; draw(); },
+    'meta-payload': el => payloadModal(el.dataset.id),
     'modal-close': () => closeModal(),
     'modal-bg': (el, e) => { if (e.target === el) closeModal(); },
   };
@@ -811,11 +991,15 @@
   document.addEventListener('input', e => {
     if (e.target.dataset && e.target.dataset.crmInput === 'q') { S.q = e.target.value; const pos = e.target.selectionStart; draw(); const i = document.querySelector('[data-crm-input=q]'); if (i) { i.focus(); i.setSelectionRange(pos, pos); } }
   });
+  const SETTING_SAVED = { assign_mode: 'New website lead owner rule saved.', outreach_mode: 'Inactive outreach setting saved.', meta_mode: 'Meta feedback setting saved.', meta_share_website: 'Website sharing setting saved.' };
   document.addEventListener('change', async e => {
-    if (e.target.dataset && e.target.dataset.crmChange === 'assign') {
-      const { error } = await sb.from('crm_settings').update({ assign_mode: e.target.value, updated_at: new Date().toISOString() }).eq('id', 1);
-      toast(error ? 'Could not save: ' + error.message : 'New website lead owner rule saved.', !!error); await refresh();
-    }
+    const k = e.target.dataset && e.target.dataset.crmChange;
+    if (!k) return;
+    const col = k === 'assign' ? 'assign_mode' : k;
+    if (!SETTING_SAVED[col]) return;
+    const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    const { error } = await sb.from('crm_settings').update({ [col]: val, updated_at: new Date().toISOString() }).eq('id', 1);
+    toast(error ? 'Could not save: ' + error.message : SETTING_SAVED[col], !!error); await refresh();
   });
   /* Pipeline: dropping a card on another column never moves the driver. */
   document.addEventListener('dragstart', e => { const c = e.target.closest && e.target.closest('.crm-card'); if (c) e.dataTransfer.setData('text/plain', c.dataset.att); });

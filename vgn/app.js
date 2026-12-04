@@ -16,6 +16,14 @@
   function qp(k){ try{ return (new URLSearchParams(location.search).get(k)||'').slice(0,120); }catch(e){ return ''; } }
   var utmSource=qp('utm_source').slice(0,60);
   var attribution={ utm_source:utmSource, utm_medium:qp('utm_medium'), utm_campaign:qp('utm_campaign'), utm_content:qp('utm_content'), utm_term:qp('utm_term'), posting_city:qp('posting_city'), creative_id:qp('creative_id') };
+  // Meta click/browser IDs: the _fbc/_fbp cookies the Meta Pixel sets, or the
+  // fbclid of the ad link. Sent only with an application (never to analytics),
+  // stored on the lead, and shared with Meta only after VGN turns on website
+  // sharing in the CRM settings.
+  var fbclid=''; try{ fbclid=(new URLSearchParams(location.search).get('fbclid')||'').slice(0,250); }catch(e){}
+  var pageLoadMs=Date.now();
+  function cookieVal(n){ try{ var m=document.cookie.match(new RegExp('(?:^|; )'+n+'=([^;]{1,300})')); return m?decodeURIComponent(m[1]):''; }catch(e){ return ''; } }
+  function metaIds(){ var fbc=cookieVal('_fbc'); if(!fbc&&fbclid) fbc='fb.1.'+pageLoadMs+'.'+fbclid; return { fbc:fbc.slice(0,300), fbp:cookieVal('_fbp').slice(0,120) }; }
   var referrerHost=''; try{ referrerHost=document.referrer?new URL(document.referrer).hostname.slice(0,120):''; }catch(e){}
   var leadSrc=(function(u,r){u=(u||'').toLowerCase();if(u.indexOf('indeed')>=0)return'indeed';if(u.indexOf('instagram')>=0||u==='ig'||u==='insta')return'instagram';if(u.indexOf('tiktok')>=0||u==='tt')return'tiktok';if(u.indexOf('facebook')>=0||u==='fb'||u==='meta')return'facebook';if(u.indexOf('craigslist')>=0||u==='cl')return'craigslist';if(!u){r=(r||'').toLowerCase();if(r.indexOf('indeed')>=0)return'indeed';if(r.indexOf('instagram')>=0)return'instagram';if(r.indexOf('tiktok')>=0)return'tiktok';if(r.indexOf('facebook')>=0||r.indexOf('fb.')>=0)return'facebook';if(r.indexOf('craigslist')>=0)return'craigslist';}return'direct';})(utmSource,referrerHost);
   var device=(function(){ var w=Math.min(screen.width||window.innerWidth||1024, window.innerWidth||screen.width||1024); var touch=('ontouchstart' in window)||(navigator.maxTouchPoints>0); if(w<768) return 'mobile'; if(w<=1024&&touch) return 'tablet'; return 'desktop'; })();
@@ -357,10 +365,11 @@
     const submitBtn = form.querySelector('button[type=submit]');
     submitBtn.disabled = true; const oldLabel = submitBtn.textContent; submitBtn.textContent = 'Sending…';
     markEvent('submit_attempt'); sendVA(false);
+    const mids = metaIds();
     // Same secure endpoint, routing and payload as the live page: the text goes
     // to Ray; the recruiter preference and program are recorded on the lead.
     fetch(API + '/driver-apply', { method: 'POST', headers: hdrs,
-      body: JSON.stringify({ full_name: name, phone: phoneRaw, recruiter: recruiter, program: program, best_time: bestTime, consent: true, source: leadSrc, utm_source: utmSource, session_id: sessionId, active_ms: getActiveMs(), submission_key: submissionKey }) })
+      body: JSON.stringify({ full_name: name, phone: phoneRaw, recruiter: recruiter, program: program, best_time: bestTime, consent: true, source: leadSrc, utm_source: utmSource, session_id: sessionId, active_ms: getActiveMs(), submission_key: submissionKey, fbc: mids.fbc, fbp: mids.fbp }) })
       .then(r => r.json().then(j => ({ ok: r.ok, j: j })).catch(() => ({ ok: r.ok, j: {} })))
       .then(res => {
         if (res.ok && res.j && res.j.ok) {

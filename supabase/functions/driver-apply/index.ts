@@ -76,6 +76,13 @@ serve(async (req) => {
   // only after a confirmed save. Optional: old cached pages send none.
   const keyRaw    = clip(b.submission_key, 40);
   const submission_key = UUID.test(keyRaw) ? keyRaw.toLowerCase() : null;
+  // Meta click/browser IDs from the page (cookies the Meta Pixel sets, or the ad
+  // link's fbclid). Strict formats; anything else is dropped. Stored only: the CRM
+  // shares them with Meta only after VGN turns website sharing on.
+  const fbcRaw    = clip(b.fbc, 300);
+  const fbpRaw    = clip(b.fbp, 120);
+  const fbc       = /^fb\.[0-2]\.\d{10,14}\.[A-Za-z0-9_.-]{1,255}$/.test(fbcRaw) ? fbcRaw : null;
+  const fbp       = /^fb\.[0-2]\.\d{10,14}\.\d{1,20}$/.test(fbpRaw) ? fbpRaw : null;
   // Test mode for CRM checks: needs the CRM_TEST_KEY secret in a header, so the
   // public cannot use it. The lead is saved with test=true and Ray is NOT texted.
   const TEST_KEY  = Deno.env.get("CRM_TEST_KEY") ?? "";
@@ -104,6 +111,8 @@ serve(async (req) => {
     utm_source: utm_source || null,
     session_id,
     submission_key,
+    fbc,
+    fbp,
     test: isTest,
     ua: clip(req.headers.get("user-agent"), 200),
   }).select("id").single();

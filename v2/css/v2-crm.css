@@ -350,3 +350,9 @@ a.crm-mini:hover b { color: var(--v2-primary-hi); }
 .crm-tile-num .crm-num { color: inherit; text-decoration-thickness: 2px; }
 .crm-bar-row small { white-space: nowrap; }
 .crm-bar-row { grid-template-columns: minmax(120px, 1fr) 2fr 36px 88px; }
+
+/* Phase 5: message preview, Meta fields, permission choices */
+.crm-pre { margin: 6px 0 4px; padding: 10px 12px; background: var(--v2-surface-2); border: 1px solid var(--v2-line); border-radius: var(--v2-r-md); color: var(--v2-ink); font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
+.crm-radios-col { flex-direction: column; align-items: flex-start; margin: 4px 0 8px; }
+.crm-actions-cell .crm-btn-soft + .crm-link { margin-left: 10px; }
+.crm-root details summary { cursor: pointer; }
