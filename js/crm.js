@@ -279,7 +279,7 @@
       ? '<button class="v2-btn-ghost" type="button" data-crm-act="transfer" data-id="' + h(a.id) + '">' + IC.swap + 'Transfer</button><button class="v2-btn-primary" type="button" data-crm-act="call" data-id="' + h(a.id) + '">' + IC.phone + 'Log call</button>'
       : canClaim ? '<button class="v2-btn-primary" type="button" data-crm-act="claim" data-id="' + h(a.id) + '">' + IC.claim + 'Claim lead</button>'
       : canReply ? '<button class="v2-btn-ghost" type="button" data-crm-act="reply" data-id="' + h(a.id) + '">Driver got back in touch</button>' : '';
-    let o = '<nav class="crm-crumb" aria-label="Breadcrumb"><a href="#/crm/' + h(S.from) + '" data-crm-go="' + h(PAGE_OF[S.from] || 'crm-drivers') + '">‹ ' + h(({ desk: 'Recruiter desk', pipeline: 'Pipeline', drivers: 'All drivers', free: 'Free leads' })[S.from] || 'All drivers') + '</a></nav>';
+    let o = '<nav class="crm-crumb" aria-label="Breadcrumb"><a href="#/crm/' + h(S.from) + '" data-crm-go="' + h(PAGE_OF[S.from] || 'crm-drivers') + '">‹ ' + h(({ desk: 'Recruiter desk', pipeline: 'Pipeline', drivers: 'All drivers', free: 'Free leads', reports: 'Recruiting reports' })[S.from] || 'All drivers') + '</a></nav>';
     o += head(h(d.full_name) + testTag(d), sub, actions);
     if (d.phone_bad) o += '<div class="crm-banner is-bad"><b>Wrong number:</b> ' + h(fmtPhone(d.phone)) + ' — calls and texts are blocked. <button class="crm-link" type="button" data-crm-act="fix-phone" data-id="' + h(d.id) + '">Correct the number</button></div>';
     if (d.review_with && D.drv[d.review_with]) o += '<div class="crm-banner is-warn"><b>Needs review:</b> same phone as <a href="' + profileHref(d.review_with) + '" data-crm-driver="' + h(d.review_with) + '" data-from="drivers">' + h(D.drv[d.review_with].full_name) + '</a>. Not merged automatically.</div>';
@@ -368,6 +368,139 @@
       + '<div class="v2-table-wrap"><table class="v2-table crm-table"><thead><tr><th>Driver</th><th>Why available</th><th>Previous outcome</th><th>Prior owner</th><th>Action</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
       + '<div class="crm-foot"><b>Claiming starts a new recruiting attempt.</b> The original source, the earlier attempt and its history stay on the profile. If Carl and Ray click at the same moment, one wins and the other is told who did.</div></section>';
     return o;
+  }
+
+  /* ════════════════════════ RECRUITING REPORTS ════════════════════════ */
+  // Numbers come from the database report functions (026_crm_reports) so the
+  // definitions live in one place. Each count carries the ids behind it; clicking
+  // a count lists exactly those drivers.
+  const R = { tab: 'losses', week: null, owner: 'team', range: '4w', intake: 'all', pick: null, cache: {}, loading: {} };
+  const WDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  function weekStart(t) { const wd = new Date(t).toLocaleDateString('en-US', { timeZone: TZ, weekday: 'short' }); return addDays(dayStart(t), -WDAYS.indexOf(wd), 0, 0); }
+  function isoDay(t) { const p = ctParts(t), z = n => String(n).padStart(2, '0'); return p.y + '-' + z(p.m) + '-' + z(p.d); }
+  function repRange() {
+    const ws = weekStart(Date.now()), to = isoDay(addDays(ws, 6, 12, 0));
+    const from = R.range === '1w' ? isoDay(ws) : R.range === '4w' ? isoDay(addDays(ws, -21, 12, 0)) : R.range === '13w' ? isoDay(addDays(ws, -84, 12, 0)) : '2026-11-01';
+    return { from, to };
+  }
+  function repArgs() {
+    const owner = R.owner === 'team' ? null : R.owner;
+    if (R.tab === 'losses') { const ws = R.week; return ['crm_report_losses', { p_from: isoDay(ws), p_to: isoDay(addDays(ws, 6, 12, 0)), p_owner: owner }]; }
+    if (R.tab === 'waiting') return ['crm_report_waiting', { p_owner: owner }];
+    const rg = repRange();
+    if (R.tab === 'conversion') return ['crm_report_conversion', { p_from: rg.from, p_to: rg.to, p_cutoff: new Date().toISOString(), p_owner: owner }];
+    return ['crm_report_sources', { p_from: rg.from, p_to: rg.to, p_intake: R.intake === 'all' ? null : R.intake, p_cutoff: new Date().toISOString() }];
+  }
+  const repKey = () => { const [fn, a] = repArgs(); const b = Object.assign({}, a); delete b.p_cutoff; return fn + JSON.stringify(b); };
+  async function fetchRep(force) {
+    const key = repKey(); if (!force && (R.cache[key] || R.loading[key])) return;
+    R.loading[key] = true;
+    const [fn, args] = repArgs();
+    const { data, error } = await sb.rpc(fn, args);
+    R.loading[key] = false;
+    R.cache[key] = error ? { error: error.message || 'Could not load the report.' } : data;
+    if (_page === 'crm-reports') draw();
+  }
+  const pct = (n, d) => d ? Math.round(100 * n / d) + '%' : '—';
+  const num = (n, pick, extra) => '<button type="button" class="crm-num' + (R.pick && R.pick.id === pick ? ' is-on' : '') + '" data-crm-act="rep-pick" data-v="' + h(pick) + '"' + (extra || '') + '>' + n + '</button>';
+  function repNowPill(row) {
+    return row.now === 'closed' ? pill('red', 'Closed') : row.now === 'returned' ? pill('blue', 'Returned · ' + (row.claimed_by || '')) : row.now === 'free' ? pill('green', 'Free lead') : pill('amber', 'Returns ' + (row.return_at ? fmtDate(row.return_at) : '—'));
+  }
+  function reports() {
+    if (R.week == null) R.week = weekStart(Date.now());
+    const names = D.team.filter(t => t.active).map(t => t.display_name).sort();
+    const ownerSeg = seg('rep-owner', [['team', 'Whole team']].concat(names.map(n => [n, n])), R.owner);
+    let o = head('Recruiting reports', 'Same records as the desk and the board · Chicago time');
+    o += '<div class="crm-tabs" role="tablist">' + [['losses', 'Weekly losses'], ['waiting', 'Waiting now'], ['conversion', 'Stage conversion'], ['sources', 'Sources']].map(t =>
+      '<button type="button" role="tab" aria-selected="' + (R.tab === t[0]) + '" class="' + (R.tab === t[0] ? 'is-on' : '') + '" data-crm-act="rep-tab" data-v="' + t[0] + '">' + t[1] + '</button>').join('') + '</div>';
+    if (R.tab === 'losses') {
+      const we = addDays(R.week, 6, 12, 0);
+      o += '<div class="crm-toolbar"><button class="v2-btn-ghost" type="button" data-crm-act="rep-week" data-v="-1">‹ Previous</button><b class="crm-week">' + h(fmtDate(R.week)) + ' – ' + h(fmtDate(we)) + ', ' + ctParts(R.week).y + '</b>'
+        + '<button class="v2-btn-ghost" type="button" data-crm-act="rep-week" data-v="1"' + (addDays(R.week, 7, 0, 0) > Date.now() ? ' disabled' : '') + '>Next ›</button>'
+        + (we > Date.now() ? pill('amber', 'Week in progress') : '') + '<span class="crm-pb-gap"></span>' + ownerSeg + '</div>';
+    } else if (R.tab === 'waiting') {
+      o += '<div class="crm-toolbar"><span class="crm-note">Open attempts right now, by exact milestone. Overdue = a document follow-up, drug-test check or promised callback past its time.</span><span class="crm-pb-gap"></span>' + ownerSeg + '</div>';
+    } else {
+      const rg = repRange();
+      o += '<div class="crm-toolbar"><span class="crm-pb-lbl">Applications received</span>' + seg('rep-range', [['1w', 'This week'], ['4w', 'Last 4 weeks'], ['13w', 'Last 13 weeks'], ['all', 'All']], R.range)
+        + (R.tab === 'sources' ? '<span class="crm-pb-lbl">Intake</span>' + seg('rep-intake', [['all', 'All'], ['form', 'FleetGuards form'], ['manual', 'Manual']], R.intake) : '<span class="crm-pb-gap"></span>' + ownerSeg)
+        + '</div><p class="crm-note">' + h(fmtDate(T(rg.from + 'T12:00:00Z'))) + ' – ' + h(fmtDate(T(rg.to + 'T12:00:00Z'))) + ' (Chicago dates) · as of ' + h(fmtDT(Date.now())) + '</p>';
+    }
+    const data = R.cache[repKey()];
+    if (!data) { fetchRep(); return o + '<p class="crm-note crm-mt">Loading…</p>'; }
+    if (data.error) return o + '<div class="crm-banner is-bad"><b>Could not load the report.</b> ' + h(data.error) + '</div>';
+    o += R.tab === 'losses' ? repLosses(data) : R.tab === 'waiting' ? repWaiting(data) : R.tab === 'conversion' ? repConversion(data) : repSources(data);
+    return o + repPickList(data);
+  }
+  function repLosses(L) {
+    const total = L.total;
+    let o = '<div class="crm-tiles crm-tiles-3">' + tile('v2-accent-amber', total, 'Attempts ended', 'Across ' + plural(L.by_stage.length, 'milestone'), true)
+      + tile('v2-accent-blue', L.eligible, 'Eligible to return', 'Inactive for this attempt') + tile('v2-accent-red', L.closed, 'Closed by VGN', 'Qualification or MVR decision') + '</div>';
+    const max = Math.max(1, ...L.by_stage.map(s => s.count));
+    const bars = L.by_stage.map(s => '<div class="crm-bar-row"><span>' + h(msShort(s.key)) + '</span><span class="crm-bar"><span class="crm-bar-fill" style="width:' + (100 * s.count / max) + '%"></span></span>'
+      + num(s.count, 'stage|' + s.key) + '<small>' + s.count + ' of ' + total + ' · ' + pct(s.count, total) + '</small></div>').join('') || '<p class="crm-note">No attempts ended in this week.</p>';
+    const list = (arr, lbl, path) => arr.map(x => '<div class="crm-kv"><span>' + h(lbl(x.key)) + '</span>' + num(x.count, path + '|' + x.key) + '</div>').join('') || '<p class="crm-note">—</p>';
+    o += '<div class="crm-grid-2"><div class="crm-stack">' + panel('v2-accent-amber', 'Where attempts ended', null, '<p class="crm-note">Share = exits at that milestone ÷ all ' + total + ' exits this week. Click a number to see the drivers.</p>' + bars) + '</div>'
+      + '<div class="crm-stack">' + panel('v2-accent-blue', 'Recorded reasons', null, list(L.by_reason, reasonLabel, 'reason')) + panel('v2-accent-cyan', 'Who decided', null, list(L.by_decider, k => k || 'Unknown', 'decider')) + '</div></div>';
+    o += '<p class="crm-note crm-mt">Counted by exit date (Chicago time, Monday–Sunday)' + (L.owner ? ', owner at exit: ' + h(L.owner) : '') + '. A driver who later returns stays counted here; the new attempt is separate.</p>';
+    return o;
+  }
+  function repWaiting(W) {
+    let o = '<div class="crm-tiles crm-tiles-3">' + tile('v2-accent-cyan', num(W.total, 'all|'), 'Open attempts', 'Right now', true) + tile(W.overdue_total ? 'v2-accent-amber' : 'v2-accent-green', num(W.overdue_total, 'overdue|'), 'With overdue work', 'Past the follow-up time') + '</div>';
+    const rows = W.by_milestone.map(m => '<tr><td>' + h(stageOf(m.key).label) + '</td><td><b>' + h(msShort(m.key)) + '</b></td><td>' + num(m.count, 'ms|' + m.key) + '</td><td>' + h(fmtAge(Date.now() - T(m.oldest))) + '</td><td>' + (m.overdue ? num(m.overdue, 'msov|' + m.key, ' data-tone="late"') : '<span class="crm-note">0</span>') + '</td></tr>').join('')
+      || '<tr><td colspan="5" class="crm-empty">No open attempts.</td></tr>';
+    return o + '<section class="v2-table-card"><div class="v2-table-wrap"><table class="v2-table crm-table"><thead><tr><th>Stage</th><th>Milestone</th><th>Drivers</th><th>Longest wait</th><th>Overdue</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
+  }
+  function repConversion(C) {
+    const rows = C.rows.map((r, i) => {
+      const last = i === C.rows.length - 1;
+      return '<tr><td>' + h(stageOf(r.key).label) + '</td><td><b>' + h(msShort(r.key)) + '</b></td><td>' + num(r.entered, 'cv|' + r.key + '|entered') + '</td><td>' + (last ? '—' : num(r.progressed, 'cv|' + r.key + '|progressed')) + '</td><td>' + num(r.exited, 'cv|' + r.key + '|exited') + '</td><td>' + num(r.waiting, 'cv|' + r.key + '|waiting') + '</td>'
+        + '<td>' + (last ? '<span class="crm-note">final</span>' : r.entered ? '<b>' + r.progressed + ' of ' + r.entered + '</b> <span class="crm-note">(' + pct(r.progressed, r.entered) + ')</span>' : '<span class="crm-note">— (0 entered)</span>') + '</td></tr>';
+    }).join('');
+    return '<p class="crm-note">Cohort: ' + plural(C.cohort, 'attempt') + ' whose “Application received” falls in the range. Conversion = moved to the next step ÷ entered. “Still waiting” is as of now.</p>'
+      + '<section class="v2-table-card"><div class="v2-table-wrap"><table class="v2-table crm-table"><thead><tr><th>Stage</th><th>Milestone</th><th>Entered</th><th>Moved on</th><th>Left here</th><th>Still waiting</th><th>Conversion</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
+  }
+  function repSources(Sx) {
+    const cols = [['first_conv', 'First conversation'], ['wants', 'Wants to proceed'], ['qualified', 'VGN qualified'], ['orientation', 'Orientation scheduled']];
+    const rows = Sx.rows.map(r => '<tr><td><b>' + h(r.key) + '</b></td><td>' + num(r.applications, 'src|' + r.key + '|applications') + '</td>'
+      + cols.map(c => '<td>' + num(r[c[0]], 'src|' + r.key + '|' + c[0]) + ' <span class="crm-note">' + pct(r[c[0]], r.applications) + '</span></td>').join('')
+      + '<td>' + (r.in_progress ? num(r.in_progress, 'src|' + r.key + '|in_progress') : '<span class="crm-note">0</span>') + '</td></tr>').join('')
+      || '<tr><td colspan="7" class="crm-empty">No applications in this range.</td></tr>';
+    return '<p class="crm-note">Distinct applications by original source. A returning driver is never counted as a new application. Rates use the source’s applications; “—” when there are none. “Still in progress” drivers can still move these numbers.</p>'
+      + '<section class="v2-table-card"><div class="v2-table-wrap"><table class="v2-table crm-table"><thead><tr><th>Original source</th><th>Applications</th>' + cols.map(c => '<th>' + c[1] + '</th>').join('') + '<th>Still in progress</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
+  }
+  function repPickIds(data) {
+    if (!R.pick) return null;
+    const [path, key, bucket] = R.pick.id.split('|');
+    if (R.tab === 'losses') { const arr = path === 'stage' ? data.by_stage : path === 'reason' ? data.by_reason : data.by_decider; const x = arr.find(e => String(e.key) === key); return { kind: 'attempt', ids: x ? x.ids : [] }; }
+    if (R.tab === 'waiting') {
+      if (path === 'all') return { kind: 'attempt', ids: data.rows.map(r => r.attempt_id) };
+      if (path === 'overdue') return { kind: 'attempt', ids: data.rows.filter(r => r.overdue.length).map(r => r.attempt_id) };
+      const m = data.by_milestone.find(e => e.key === key); return { kind: 'attempt', ids: m ? (path === 'msov' ? m.overdue_ids : m.ids) : [] };
+    }
+    if (R.tab === 'conversion') { const r = data.rows.find(e => e.key === key); return { kind: 'attempt', ids: r ? r.ids[bucket] : [] }; }
+    const r = data.rows.find(e => e.key === key); return { kind: 'app', ids: r ? r.ids[bucket] : [] };
+  }
+  function repPickList(data) {
+    const p = repPickIds(data); if (!p) return '';
+    const set = new Set(p.ids);
+    let atts = p.kind === 'attempt' ? D.attempts.filter(a => set.has(a.id))
+      : D.apps.filter(a => set.has(a.id)).map(ap => D.attempts.filter(a => a.application_id === ap.id).sort((x, y) => y.n - x.n)[0]).filter(Boolean);
+    const lossRow = R.tab === 'losses' ? Object.fromEntries(data.rows.map(r => [r.attempt_id, r])) : null;
+    const waitRow = R.tab === 'waiting' ? Object.fromEntries(data.rows.map(r => [r.attempt_id, r])) : null;
+    let head2, rows;
+    if (lossRow) {
+      head2 = '<th>Driver</th><th>Stage at exit</th><th>Reason</th><th>Decided by</th><th>Recorded by</th><th>Owner at exit</th><th>Exit date</th><th>Now</th>';
+      rows = p.ids.map(id => lossRow[id]).filter(Boolean).map(r => '<tr data-crm-driver="' + h(r.driver_id) + '" data-from="reports" tabindex="0"><td><b>' + h(r.name) + '</b></td><td>' + h(msShort(r.stage)) + '</td><td>' + h(reasonLabel(r.reason)) + '</td><td>' + h(r.decided_by || '—') + '</td><td>' + h(r.recorded_by || '—') + '</td><td>' + h(r.owner_at_exit || '—') + '</td><td>' + h(fmtDate(r.exit_at)) + '</td><td>' + repNowPill(r) + '</td></tr>').join('');
+    } else if (waitRow) {
+      head2 = '<th>Driver</th><th>Milestone</th><th>Owner</th><th>In this step</th><th>Next</th>';
+      rows = p.ids.map(id => waitRow[id]).filter(Boolean).map(r => '<tr data-crm-driver="' + h(r.driver_id) + '" data-from="reports" tabindex="0"><td><b>' + h(r.name) + '</b>' + (r.n > 1 ? ' <small class="crm-sub">attempt #' + r.n + '</small>' : '') + '</td><td>' + h(msShort(r.milestone)) + '</td><td>' + h(r.owner || 'Unassigned') + '</td><td>' + h(fmtAge(Date.now() - T(r.since))) + '</td><td>' + (r.next_due ? h(r.next_label) + ' · ' + (T(r.next_due) < Date.now() ? '<span class="crm-due is-late">overdue</span>' : h(fmtDT(r.next_due))) : '<span class="crm-note">—</span>') + '</td></tr>').join('');
+    } else {
+      head2 = '<th>Driver</th><th>Source</th><th>Status now</th><th>Owner</th>';
+      rows = atts.map(a => { const d = D.drv[a.driver_id], s = attStatus(a); return '<tr data-crm-driver="' + h(d.id) + '" data-from="reports" tabindex="0"><td><b>' + h(d.full_name) + '</b></td><td>' + h(appOfAtt(a).source) + '</td><td>' + pill(s[0], s[1]) + '</td><td>' + h(ownerName(a.status === 'open' ? a.owner_id : a.exit_owner_id)) + '</td></tr>'; }).join('');
+    }
+    return '<section class="v2-table-card crm-mt2"><div class="crm-block-head"><h2>Drivers behind the number</h2><span class="crm-note">' + plural(p.ids.length, 'driver') + ' · <button type="button" class="crm-link" data-crm-act="rep-pick" data-v="">close</button></span></div>'
+      + '<div class="v2-table-wrap"><table class="v2-table crm-table"><thead><tr>' + head2 + '</tr></thead><tbody>' + (rows || '<tr><td colspan="8" class="crm-empty">Nobody.</td></tr>') + '</tbody></table></div></section>';
   }
 
   /* ════════════════════════ LATER-PHASE PAGES (honest) ════════════════════════ */
@@ -574,6 +707,7 @@
   let _c = null, _page = null, _seq = 0;
   async function render(c, page) {
     _c = c; _page = page;
+    if (page === 'crm-reports') { R.cache = {}; R.loading = {}; }   // always fresh numbers when the page opens
     const seq = ++_seq;
     if (!D) c.innerHTML = '<div class="v2-region crm-root"><div class="v2-page-head"><h1>CRM</h1><p>Loading…</p></div></div>';
     try { await load(false); } catch (e) {
@@ -593,13 +727,13 @@
       : p === 'crm-settings' ? settings()
       : p === 'crm-free' ? freeLeads()
       : p === 'crm-outreach' ? later('Inactive outreach', 'Phase 5', 'Automated SMS and email to inactive drivers with consent, in test mode first, through a business messaging provider, never the Google Voice line.')
-      : p === 'crm-reports' ? later('Recruiting reports', 'Phase 4', 'Weekly losses with reasons and who decided, stage conversion, current waits and results by original source, all from the same records as the desk.')
+      : p === 'crm-reports' ? reports()
       : p === 'crm-meta' ? later('Meta feedback', 'Phase 5', 'The “Driver wants to proceed” signal is already recorded on each profile. Sending it to Meta, test receipts first, comes in Phase 5.')
       : desk();
     _c.innerHTML = '<div class="v2-region crm-root">' + html + '</div>';
     const t = document.getElementById('page-title'); if (t) t.textContent = title(p);
   }
-  async function refresh() { profileCache = {}; await load(true); if (_page) { draw(); if (_page === 'crm-driver' && S.driverId) { try { await loadProfile(S.driverId); draw(); } catch (e) { } } } }
+  async function refresh() { profileCache = {}; R.cache = {}; R.loading = {}; await load(true); if (_page) { draw(); if (_page === 'crm-driver' && S.driverId) { try { await loadProfile(S.driverId); draw(); } catch (e) { } } } }
   function title(p) {
     if (p === 'crm-driver') { const d = D && D.drv[S.driverId]; return 'CRM · ' + (d ? d.full_name : 'Driver'); }
     return (typeof PAGE_TITLES !== 'undefined' && PAGE_TITLES[p]) || 'CRM';
@@ -652,6 +786,12 @@
     end: el => endModal(el.dataset.id),
     reply: el => replyModal(el.dataset.id),
     claim: async el => { el.disabled = true; await claimFlow(el.dataset.id); },
+    'rep-tab': el => { R.tab = el.dataset.v; R.pick = null; draw(); },
+    'rep-owner': el => { R.owner = el.dataset.v; R.pick = null; draw(); },
+    'rep-range': el => { R.range = el.dataset.v; R.pick = null; draw(); },
+    'rep-intake': el => { R.intake = el.dataset.v; R.pick = null; draw(); },
+    'rep-week': el => { R.week = addDays(R.week, 7 * +el.dataset.v, 0, 0); R.pick = null; draw(); },
+    'rep-pick': el => { R.pick = el.dataset.v ? { id: el.dataset.v } : null; draw(); },
     'modal-close': () => closeModal(),
     'modal-bg': (el, e) => { if (e.target === el) closeModal(); },
   };

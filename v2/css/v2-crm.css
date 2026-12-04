@@ -340,3 +340,13 @@ a.crm-mini:hover b { color: var(--v2-primary-hi); }
 @media (max-width: 600px) { .crm-mlabel { display: inline; color: var(--v2-ink-3); } }
 
 .crm-test { margin-left: 6px; font-size: 10px; padding: 0 6px; vertical-align: middle; }
+
+/* Reports: every count is a button that lists the drivers behind it. */
+.crm-num { background: none; border: 0; padding: 0 2px; font: inherit; font-weight: 700; color: var(--v2-cyan-hi); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; border-radius: var(--v2-r-xs); }
+.crm-num:hover { background: var(--v2-surface-2); }
+.crm-num:focus-visible { outline: 2px solid var(--v2-primary-ring); outline-offset: 1px; }
+.crm-num.is-on { color: var(--v2-primary-hi); background: var(--v2-primary-soft); }
+.crm-num[data-tone="late"] { color: var(--v2-amber-hi); }
+.crm-tile-num .crm-num { color: inherit; text-decoration-thickness: 2px; }
+.crm-bar-row small { white-space: nowrap; }
+.crm-bar-row { grid-template-columns: minmax(120px, 1fr) 2fr 36px 88px; }
