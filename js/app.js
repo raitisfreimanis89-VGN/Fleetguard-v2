@@ -33,16 +33,20 @@ async function initAuth() {
 
 async function setUserFromSession(session) {
   currentUser = session.user;
-  // Leads-only viewer (Ray): the dispatcher app isn't for them — send to the leads page.
-  if (currentUser && currentUser.email === 'reinox12@gmail.com') { window.location.replace('leads.html'); return; }
   try {
     const { data } = await sb.from('profiles').select('role, banned_at').eq('id', currentUser.id).single();
     if (data?.banned_at) { await sb.auth.signOut(); showLoginScreen(); return; }
     currentRole = data?.role || 'dispatcher';
   } catch(e) { await sb.auth.signOut(); showLoginScreen(); return; }
+  await loadCrmAccess();
+  // Leads-only viewer (Ray) used to be sent to leads.html. With the CRM he works
+  // inside the app with the recruiter pages; the old redirect stays only as a
+  // fallback for when the CRM is not set up in the database.
+  if (!CRM_ACCESS.available && currentUser.email === 'reinox12@gmail.com') { window.location.replace('leads.html'); return; }
   hideLoginScreen();
   await loadAll();
   restoreNavState();
+  if (typeof CRM !== 'undefined') CRM.applyStartHash();   // a direct #/crm/... link wins
   render();
   syncNavChrome();
   updateUserBar();
@@ -89,12 +93,40 @@ function updateUserBar() {
   const roleBadge = document.getElementById('role-badge');
   if (pill && currentUser) pill.textContent = currentUser.email;
   if (roleBadge && currentRole) {
-    roleBadge.textContent = currentRole==='admin' ? '👑 Admin' : '👁 Dispatcher';
+    roleBadge.textContent = currentRole==='admin' ? '👑 Admin' : isRecruiter() ? 'Recruiter' : '👁 Dispatcher';
     roleBadge.className = 'badge ' + (currentRole==='admin' ? 'badge-blue' : 'badge-gray');
   }
 }
 
 function isAdmin() { return currentRole === 'admin'; }
+
+// ── Recruiting CRM access ──
+// Admins see everything. Members of crm_team who are not admins (Carl and Ray)
+// are "recruiters": they get only the CRM, Driver Leads, Calendar, Reports and a
+// read-only Safety Log. Everyone else is unchanged. The database enforces the same
+// rule (crm_can_read); this only decides what the sidebar offers.
+let CRM_ACCESS = { available: false, canRead: false, member: false, name: null };
+const RECRUITER_PAGES = ['calendar', 'reports', 'safety', 'leads'];
+async function loadCrmAccess() {
+  CRM_ACCESS = { available: false, canRead: false, member: false, name: null };
+  try {
+    const { data, error } = await sb.rpc('crm_whoami');
+    if (!error && data) CRM_ACCESS = { available: true, canRead: !!data.can_read, member: !!data.member, name: data.name || null };
+  } catch (e) { /* CRM not installed: behave exactly as before */ }
+}
+function isRecruiter() { return CRM_ACCESS.member && !isAdmin(); }
+function canSeeCrm() { return CRM_ACCESS.canRead; }
+function canSeeLeads() { return isAdmin() || isRecruiter(); }
+function canSeeSafety() { return isAdmin() || isRecruiter(); }   // recruiters: read only
+function isCrmPage(p) { return typeof p === 'string' && p.indexOf('crm-') === 0; }
+function pageAllowed(p) {
+  if (isCrmPage(p)) return canSeeCrm();
+  if (isRecruiter()) return RECRUITER_PAGES.includes(p);
+  if (p === 'leads') return canSeeLeads();
+  if (p === 'safety') return canSeeSafety();
+  return true;
+}
+function defaultPage() { return isRecruiter() ? 'crm-desk' : 'dashboard'; }
 
 function esc(s) { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML; }
 
@@ -862,7 +894,7 @@ async function exportSafetyLog(){
 function renderSafetyLog(){
   let html='<div class="v2-region">'
     +'<div class="v2-page-head"><h1>Safety log</h1>'
-    +'<p>Violations, tickets, crashes and coaching talks, one line each. Only admins can see this page.</p></div>';
+    +'<p>Violations, tickets, crashes and coaching talks, one line each. '+(isAdmin()?'Admins can edit; the recruiting team can read it.':'Read only: admins add and close entries.')+'</p></div>';
   if(!SAFETY_AVAILABLE){
     return html+'<div class="v2-form-card"><div class="v2-form-body" style="color:var(--v2-ink-3)">The safety log is not set up in the database yet.</div></div></div>';
   }
@@ -885,7 +917,7 @@ function renderSafetyLog(){
   html+='<div class="fg-strip">'
     +Object.keys(F).map(k=>'<button type="button" class="v2-chip '+F[k][2]+(safetyFilter===k?' is-on':'')+'" aria-pressed="'+(safetyFilter===k)+'" onclick="setSafetyFilter(\''+k+'\')">'+F[k][0]+' '+F[k][1]+'</button>').join('')
     +'<span class="fg-strip-gap"></span>'
-    +(safetyForm?'':'<button class="v2-btn-primary" type="button" onclick="openSafetyForm()">'+_ssv(_SAFETY_IC.plus)+'Log violation</button>')
+    +(safetyForm||!isAdmin()?'':'<button class="v2-btn-primary" type="button" onclick="openSafetyForm()">'+_ssv(_SAFETY_IC.plus)+'Log violation</button>')
     +(ev.length?'<button class="v2-btn-ghost" type="button" onclick="openSafetyStats()">Driver ranking</button>'
       +'<button class="v2-btn-ghost" type="button" onclick="exportSafetyLog()">Export to Excel</button>':'')
     +'</div>';
@@ -916,7 +948,7 @@ function renderSafetyLog(){
       +'<td>'+esc(safetyActionLabel(e.action_taken))+'</td>'
       +'<td>'+(e.status==='open'
         ?'<span class="fg-st open'+(due?' is-due':'')+'">Open'+(e.follow_up_on?' &middot; '+(due?'check now':'check '+safetyDate(e.follow_up_on)):'')+'</span>'
-          +'<button class="v2-btn-ghost fg-st-btn" type="button" onclick="event.stopPropagation();doSafetyStatus(\''+e.id+'\',\'closed\')">Close</button>'
+          +(isAdmin()?'<button class="v2-btn-ghost fg-st-btn" type="button" onclick="event.stopPropagation();doSafetyStatus(\''+e.id+'\',\'closed\')">Close</button>':'')
         :'<span class="fg-st closed">Closed</span>')+'</td>'
       +'</tr>';
   });
@@ -1661,7 +1693,10 @@ function closeInspectionModal(){ const m=document.getElementById('insp-modal'); 
 let currentPage='dashboard',currentVehicleId=null,currentVehicleTab='maintenance';
 let currentDispatcherFilter=null;
 let calendarMonth=todayDate(); calendarMonth.setDate(1);
-const PAGE_TITLES={dashboard:'Dashboard',vehicles:'Vehicles',drivers:'Drivers',calendar:'Calendar',reports:'Reports',inspections:'Pre-Trip Inspections',portal:'Driver Portal',vehicle:'Vehicle Detail',users:'User Management','dispatcher-board':'Dispatch Board',reminders:'Reminders',guides:'Guides',leads:'Driver Leads',safety:'Safety Log'};
+const PAGE_TITLES={dashboard:'Dashboard',vehicles:'Vehicles',drivers:'Drivers',calendar:'Calendar',reports:'Reports',inspections:'Pre-Trip Inspections',portal:'Driver Portal',vehicle:'Vehicle Detail',users:'User Management','dispatcher-board':'Dispatch Board',reminders:'Reminders',guides:'Guides',leads:'Driver Leads',safety:'Safety Log',
+  'crm-desk':'CRM · Recruiter desk','crm-pipeline':'CRM · Pipeline','crm-drivers':'CRM · All drivers','crm-free':'CRM · Free leads',
+  'crm-outreach':'CRM · Inactive outreach','crm-reports':'CRM · Recruiting reports','crm-meta':'CRM · Meta feedback',
+  'crm-settings':'CRM · CRM settings','crm-driver':'CRM · Driver'};
 
 // ── Navigation state persistence ──
 // Remember where the user was so a manual refresh doesn't dump them back on the
@@ -1686,7 +1721,8 @@ function restoreNavState(){
     if(s.vehicleTab) currentVehicleTab=s.vehicleTab;
     currentDispatcherFilter=s.dispatcherFilter||null;
     // Drop views the current role can't open, or a vehicle that no longer exists.
-    if(['vehicles','drivers','reminders','leads'].includes(currentPage)&&!isAdmin()) currentPage='dashboard';
+    if(['vehicles','drivers','reminders'].includes(currentPage)&&!isAdmin()) currentPage=defaultPage();
+    if(!pageAllowed(currentPage)||currentPage==='crm-driver') currentPage=defaultPage();
     if(currentPage==='vehicle'&&!VEHICLES.some(v=>v.id===currentVehicleId)){ currentPage='dashboard'; currentVehicleId=null; }
   }catch(e){}
 }
@@ -1694,38 +1730,49 @@ function syncNavChrome(){
   document.querySelectorAll('.nav-item').forEach(el=>el.classList.remove('active'));
   const navEl=document.getElementById('nav-'+currentPage);
   if(navEl) navEl.classList.add('active');
+  if(typeof CRM!=='undefined') CRM.syncNav(currentPage);
   const t=document.getElementById('page-title');
-  if(t) t.textContent=PAGE_TITLES[currentPage]||currentPage;
+  if(t) t.textContent=(isCrmPage(currentPage)&&typeof CRM!=='undefined'&&CRM.title(currentPage))||PAGE_TITLES[currentPage]||currentPage;
 }
 
-function navigate(page,vehicleId){
+function navigate(page,vehicleId,opts){
   if(page==='users') return;    // Users page hidden for everyone
   if(page==='portal') return;   // Driver Portal hidden for everyone
   if(page==='reminders'&&!isAdmin()) return;
   // Dispatchers may only see Dashboard, Calendar, Reports, Dispatch Board
   if((page==='vehicles'||page==='drivers')&&!isAdmin()) return;
-  if(page==='leads'&&!isAdmin()) return;
-  if(page==='safety'&&!isAdmin()) return;
+  // Driver Leads, Safety Log, the CRM and the recruiter page set
+  if(!pageAllowed(page)) return;
   if(page!=='dispatcher-board') currentDispatcherFilter=null;
   shopFormFor=null;   // a half-filled in-shop form doesn't follow you to the next page
   if(page!=='safety') safetyForm=null;
   currentPage=page; currentVehicleId=vehicleId||null;
-  document.querySelectorAll('.nav-item').forEach(el=>el.classList.remove('active'));
-  const navEl=document.getElementById('nav-'+page);
-  if(navEl) navEl.classList.add('active');
-  document.getElementById('page-title').textContent=PAGE_TITLES[page]||page;
+  // Browser history: Back/Forward move between pages, and CRM pages get a
+  // #/crm/... link that survives a refresh or can be opened directly.
+  if(!(opts&&opts.fromHistory)){
+    const url=(isCrmPage(page)&&typeof CRM!=='undefined')?CRM.hashFor(page):(location.pathname+location.search);
+    try{ history.pushState({fg:page,v:currentVehicleId},'',url); }catch(e){}
+  }
+  syncNavChrome();
   render();
 }
+window.addEventListener('popstate',e=>{
+  if(!currentUser||!currentRole) return;
+  const crmPage=(typeof CRM!=='undefined')?CRM.applyHash(location.hash):null;
+  const st=e.state||{};
+  const page=crmPage||st.fg||defaultPage();
+  navigate(pageAllowed(page)?page:defaultPage(),st.v||null,{fromHistory:true});
+});
 
 function render(){
   const c=document.getElementById('content');
   // Users + Driver Portal hidden for everyone — redirect to dashboard
   if(currentPage==='users'||currentPage==='portal') currentPage='dashboard';
   // Dispatchers may not open Vehicles list or Drivers — redirect
-  if(!isAdmin()&&(currentPage==='vehicles'||currentPage==='drivers')) currentPage='dashboard';
-  if(currentPage==='leads'&&!isAdmin()) currentPage='dashboard';
-  if(currentPage==='safety'&&!isAdmin()) currentPage='dashboard';
-  if(currentPage==='dashboard') c.innerHTML=renderDashboard();
+  if(!isAdmin()&&(currentPage==='vehicles'||currentPage==='drivers')) currentPage=defaultPage();
+  if(!pageAllowed(currentPage)) currentPage=defaultPage();
+  if(isCrmPage(currentPage)&&typeof CRM!=='undefined') CRM.render(c,currentPage);
+  else if(currentPage==='dashboard') c.innerHTML=renderDashboard();
   else if(currentPage==='safety') c.innerHTML=renderSafetyLog();
   else if(currentPage==='vehicles') c.innerHTML=renderVehicles();
   else if(currentPage==='vehicle') c.innerHTML=renderVehicleDetail();
@@ -1741,7 +1788,7 @@ function render(){
   // now; the weather tile fills itself in afterwards, and the filter is
   // re-applied so a category survives leaving the page and coming back.
   else if(currentPage==='guides'){ c.innerHTML=renderGuides(); guidesFilter(); guidesLoadWeather(); guidesLoadI80(); }
-  else if(currentPage==='leads'&&isAdmin()){ renderLeads(); }
+  else if(currentPage==='leads'&&canSeeLeads()){ renderLeads(); }
   // Bound after every render: the button lives in markup rebuilt each time.
   // data-* + addEventListener rather than an inline onclick, so ids never reach
   // a JS string context.
@@ -1760,9 +1807,14 @@ function render(){
   const driversNav=document.getElementById('nav-drivers');
   if(driversNav) driversNav.style.display=isAdmin()?'flex':'none';
   const leadsNav=document.getElementById('nav-leads');
-  if(leadsNav) leadsNav.style.display=isAdmin()?'flex':'none';   // Driver Leads: admin only (Ray uses leads.html)
+  if(leadsNav) leadsNav.style.display=canSeeLeads()?'flex':'none';   // Driver Leads: admins + recruiters
   const safetyNav=document.getElementById('nav-safety');
-  if(safetyNav) safetyNav.style.display=isAdmin()?'flex':'none'; // Safety Log: admin only (RLS agrees)
+  if(safetyNav) safetyNav.style.display=canSeeSafety()?'flex':'none'; // Safety Log: admins; recruiters read only
+  // Recruiters (Carl, Ray) get only their five pages.
+  ['dispatcher-board','dashboard','inspections','guides'].forEach(p=>{
+    const el=document.getElementById('nav-'+p); if(el) el.style.display=isRecruiter()?'none':'';
+  });
+  if(typeof CRM!=='undefined') CRM.syncNav(currentPage);
   saveNavState();
 }
 
@@ -1783,7 +1835,7 @@ function renderLeads(){
   // time reloads it and, via that auth event, retriggers render() in a ~1/sec
   // loop. If it's already mounted, just refit and bail.
   if(document.getElementById('leadsFrame')){ __fitLeadsFrame(); return; }
-  c.innerHTML='<iframe id="leadsFrame" title="Driver Leads analytics" src="vgn-dashboard.html?embed=1&v=20261014a" style="width:100%;border:0;display:block;background:transparent"></iframe>';
+  c.innerHTML='<iframe id="leadsFrame" title="Driver Leads analytics" src="vgn-dashboard.html?embed=1&v=20261204crm" style="width:100%;border:0;display:block;background:transparent"></iframe>';
   if(!window.__leadsResizeBound){ window.__leadsResizeBound=true; window.addEventListener('resize',__fitLeadsFrame); }
   __fitLeadsFrame();
   const f=document.getElementById('leadsFrame');

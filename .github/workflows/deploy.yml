@@ -64,6 +64,18 @@ jobs:
           test -f v2/img/card-pti-truck.jpg || { echo "::error::v2/img is missing - the Guides card art would 404"; exit 1; }
           echo "published v2/: $(find v2 -type f | wc -l) files across $(ls v2 | tr '\n' ' ')"
 
+      # Source code and internal notes are not part of the website. Before this
+      # step every Edge Function, database migration, internal doc and the SMS
+      # bot's source could be downloaded from fleetguards.app (checked 2026-12-04:
+      # all HTTP 200). No page loads anything from these folders; scripts/ is only
+      # run by fuel-price.yml from the repository checkout, never from the site.
+      - name: Keep source code and internal docs off the published site
+        run: |
+          rm -rf supabase gvoice-sms-service scripts docs
+          test -f index.html && test -f js/app.js && test -f js/crm.js && test -f vgn/index.html \
+            || { echo "::error::an application file is missing - refusing to publish"; exit 1; }
+          echo "published top level: $(ls | tr '\n' ' ')"
+
       - uses: actions/upload-pages-artifact@v5
         with:
           path: '.'

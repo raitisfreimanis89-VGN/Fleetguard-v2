@@ -331,6 +331,10 @@
   form.addEventListener('input', () => { status.hidden = true; });
   // form_start fires once, when the driver first focuses the form.
   let formStarted = false, submitting = false;
+  // One form fill = one submission key. A retry after a lost reply or a network
+  // error reuses it, so the server returns the same lead instead of a second one
+  // (and Ray gets one text). A new key is made only after a confirmed save.
+  let submissionKey = newId();
   form.addEventListener('focusin', () => { if (!formStarted) { formStarted = true; markEvent('form_start'); sendVA(false); } });
   function setStatus(msg, ok) { status.hidden = false; status.textContent = msg; status.classList.toggle('is-error', !ok); }
   form.addEventListener('submit', event => {
@@ -356,7 +360,7 @@
     // Same secure endpoint, routing and payload as the live page: the text goes
     // to Ray; the recruiter preference and program are recorded on the lead.
     fetch(API + '/driver-apply', { method: 'POST', headers: hdrs,
-      body: JSON.stringify({ full_name: name, phone: phoneRaw, recruiter: recruiter, program: program, best_time: bestTime, consent: true, source: leadSrc, utm_source: utmSource, session_id: sessionId, active_ms: getActiveMs() }) })
+      body: JSON.stringify({ full_name: name, phone: phoneRaw, recruiter: recruiter, program: program, best_time: bestTime, consent: true, source: leadSrc, utm_source: utmSource, session_id: sessionId, active_ms: getActiveMs(), submission_key: submissionKey }) })
       .then(r => r.json().then(j => ({ ok: r.ok, j: j })).catch(() => ({ ok: r.ok, j: {} })))
       .then(res => {
         if (res.ok && res.j && res.j.ok) {
@@ -367,6 +371,7 @@
           // No PII in the event. Guarded so a blocked/absent pixel never breaks submit.
           if (window.fbq) { try { fbq('track', 'Lead'); } catch (e) {} }
           form.reset(); programSelect.value = program; updateSelectedProgram();
+          submissionKey = newId();   // the next form fill is a new application
           setStatus(`Thanks, ${name.split(' ')[0]}. Your request is in — ${who} will call you${bestTime ? ' (' + bestTime + ')' : ''}. Prefer to call now? Ray 708-232-8523 · Carl 515-603-0686.`, true);
         } else {
           markEvent('submit_fail', 'server'); sendVA(false);

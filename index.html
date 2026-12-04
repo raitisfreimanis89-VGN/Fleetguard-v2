@@ -51,6 +51,7 @@
   <link rel="stylesheet" href="v2/css/v2-hero.css?v=20260923b"/>
   <link rel="stylesheet" href="v2/css/v2-cards.css?v=20260923b"/>
   <link rel="stylesheet" href="v2/css/v2-safety.css?v=20261201b"/>
+  <link rel="stylesheet" href="v2/css/v2-crm.css?v=20261204a"/>
 </head>
 <body>
 
@@ -102,7 +103,7 @@
 
 <div id="app" style="display:none">
   <div id="sidebar" class="v2-sidebar">
-    <a class="v2-brand" href="#" onclick="navigate('dashboard');closeNav();return false">
+    <a class="v2-brand" href="#" onclick="navigate(defaultPage());closeNav();return false">
       <img class="brand-mark" src="img/fleetguard-icon.png?v=1" alt="FleetGuard logo"/>
       FleetGuard
     </a>
@@ -163,6 +164,31 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
         Driver Leads
       </button>
+      <!-- Recruiting CRM, directly beneath Driver Leads. The label opens the
+           Recruiter desk; the chevron only expands or collapses the list.
+           js/crm.js shows it to admins and the recruiting team only (the database
+           enforces the same rule) and keeps it in step with the current page. -->
+      <div class="crm-nav" id="crm-nav" style="display:none">
+        <div class="crm-nav-row">
+          <button class="nav-item v2-nav-item crm-nav-label" id="nav-crm" type="button" data-crm-go="crm-desk">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M16 11h6"/></svg>
+            CRM
+          </button>
+          <button class="crm-nav-toggle" id="crm-nav-toggle" type="button" aria-expanded="false" aria-controls="crm-nav-list" aria-label="Show CRM pages">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+        </div>
+        <ul class="crm-nav-list" id="crm-nav-list" hidden>
+          <li><a href="#/crm/desk" data-crm-go="crm-desk">Recruiter desk</a></li>
+          <li><a href="#/crm/pipeline" data-crm-go="crm-pipeline">Pipeline</a></li>
+          <li><a href="#/crm/drivers" data-crm-go="crm-drivers">All drivers</a></li>
+          <li><a href="#/crm/free" data-crm-go="crm-free">Free leads</a></li>
+          <li><a href="#/crm/outreach" data-crm-go="crm-outreach">Inactive outreach</a></li>
+          <li><a href="#/crm/reports" data-crm-go="crm-reports">Recruiting reports</a></li>
+          <li><a href="#/crm/meta" data-crm-go="crm-meta">Meta feedback</a></li>
+          <li><a href="#/crm/settings" data-crm-go="crm-settings">CRM settings</a></li>
+        </ul>
+      </div>
     </nav>
     <div class="v2-sidebar-foot">
       <div class="v2-user">
@@ -261,7 +287,9 @@
 </script>
 
 <link rel="stylesheet" href="css/reminders.css"/>
-<script src="js/app.js?v=20261201e"></script>
+<!-- crm.js first: it only defines window.CRM, and app.js may reach it during sign-in. -->
+<script src="js/crm.js?v=20261204a"></script>
+<script src="js/app.js?v=20261204crm"></script>
 <script src="js/reminders.js?v=20261201c"></script>
 </body>
 </html>
