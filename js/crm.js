@@ -86,9 +86,9 @@
       q('crm_team', 'user_id,display_name,active'),
       q('crm_drivers', 'id,full_name,phone,state,years_experience,otr_interest,phone_bad,sms_consent,sms_opt_out,email_opt_out,review_with,is_test,created_at'),
       q('crm_applications', 'id,ref,driver_id,lead_id,source,intake,meta_lead_id,preference,program,received_at,is_test'),
-      q('crm_attempts', 'id,application_id,driver_id,n,owner_id,milestone,milestone_at,status,wants_at,wants_by,qualified_at,appt_at,exit_milestone,exit_at,exit_reason,is_free,is_test,created_at'),
+      q('crm_attempts', 'id,application_id,driver_id,n,owner_id,milestone,milestone_at,status,wants_at,wants_by,qualified_at,qualified_by,appt_at,test_scheduled_at,test_done_at,exit_milestone,exit_at,exit_reason,exit_decided_by,exit_recorded_by,exit_owner_id,return_at,is_free,free_at,free_why,claimed_by,claimed_at,is_test,created_at'),
       q('crm_tasks', 'id,attempt_id,driver_id,owner_id,kind,label,due_at,status').eq('status', 'open'),
-      q('crm_settings', 'intake_mode,test_mode,assign_mode,timezone,doc_reminder_hour').eq('id', 1).maybeSingle(),
+      q('crm_settings', 'intake_mode,test_mode,assign_mode,timezone,doc_reminder_hour,test_result_hours,return_days').eq('id', 1).maybeSingle(),
     ]);
     const bad = res.find(r => r.error);
     if (bad) throw bad.error;
@@ -108,12 +108,41 @@
   const inScope = ownerId => S.scope === 'team' || ownerId == null || D.teamName[ownerId] === myName();
   const myName = () => (typeof CRM_ACCESS !== 'undefined' && CRM_ACCESS.name) || null;
   const testTag = rec => rec && rec.is_test ? ' <span class="crm-pill is-gray crm-test">TEST</span>' : '';
+  const REASONS = {
+    changed_mind:       ['Changed mind', 'inactive', 'Driver'],
+    stopped_responding: ['Stopped responding', 'inactive', 'Unknown'],
+    other_offer:        ['Accepted another offer', 'inactive', 'Driver'],
+    lease_later:        ['Lease later', 'inactive', 'Driver'],
+    not_qualify:        ['Does not qualify', 'closed', 'VGN'],
+    mvr_declined:       ['MVR declined', 'closed', 'VGN'],
+  };
+  const reasonLabel = k => (REASONS[k] || [k || '—'])[0];
+  /* After the documents: [next milestone, button label, needs confirmation, needs a date, date must be past] */
+  const NEXT = {
+    mvr_approved: ['ch_pending',  'Start Clearinghouse'],
+    ch_pending:   ['ch_cleared',  'Record Clearinghouse cleared', true],
+    ch_cleared:   ['dt_scheduled', 'Schedule drug test', false, true],
+    dt_scheduled: ['dt_completed', 'Record test completed', false, true, true],
+    dt_completed: ['dt_cleared',  'Record test cleared', true],
+    dt_cleared:   ['orientation', 'Schedule orientation at the yard', false, true],
+  };
+  const freeList = () => D.attempts.filter(a => a.is_free && a.status === 'inactive' && !a.claimed_by).sort((a, b) => T(a.free_at) - T(b.free_at));
+  /* One status for an attempt, used by the directory, profile and free queue. */
+  function attStatus(a) {
+    if (a.status === 'open') return ['blue', a.n > 1 && a.milestone === 'app_received' ? 'Returning · needs a call' : msShort(a.milestone)];
+    if (a.status === 'closed') return ['red', 'Closed by VGN'];
+    if (a.claimed_by) return ['gray', 'Returned · ' + a.claimed_by];
+    if (a.is_free) return ['green', 'Free to claim'];
+    return ['amber', 'Inactive · returns ' + (a.return_at ? fmtDate(a.return_at) : '—')];
+  }
 
   function nextAction(a) {
     if (a.status !== 'open') return '—';
     const t = D.tasks.filter(x => x.attempt_id === a.id).sort((x, y) => T(x.due_at) - T(y.due_at))[0];
     if (t) return t.label;
     if (a.milestone === 'first_conv' && !a.wants_at) return 'Confirm interest, then request documents';
+    if (a.milestone === 'orientation' && a.appt_at) return 'Orientation ' + fmtDT(a.appt_at) + ' at the yard';
+    if (a.n > 1 && a.milestone === 'app_received') return 'Call the returning driver';
     return (MS[a.milestone] || [])[1] || '';
   }
   function dueLabel(t) {
@@ -142,6 +171,8 @@
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
     phone: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2Z"/></svg>',
     chev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>',
+    swap: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3l4 4-4 4"/><path d="M3 7h18"/><path d="M7 21l-4-4 4-4"/><path d="M21 17H3"/></svg>',
+    claim: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M16 11h6"/></svg>',
   };
   const profileHref = id => '#/crm/driver/' + encodeURIComponent(id);
 
@@ -162,7 +193,7 @@
     o += '<div class="crm-tiles">'
       + tile(late ? 'v2-accent-amber' : 'v2-accent-green', due.length, 'Follow-ups due today', [kinds.docs && plural(kinds.docs, 'document'), kinds.callback && plural(kinds.callback, 'callback'), kinds.test_result && plural(kinds.test_result, 'test result')].filter(Boolean).join(' · ') || 'All clear', true)
       + tile('v2-accent-cyan', fresh.length, 'New applications', 'Waiting for a first call')
-      + tile('v2-accent-green', '—', 'Free leads', 'Arrives in Phase 3')
+      + tile('v2-accent-green', freeList().length, 'Free leads', 'Either recruiter can claim')
       + tile('v2-accent-blue', yard.length, 'Yard orientations', 'Next 7 days')
       + '</div>';
     let rows = due.map(t => {
@@ -179,7 +210,10 @@
     const intake = '<div class="crm-kv"><span>FleetGuards landing page</span>' + (im === 'all' ? pill('green', 'Automatic') : im === 'test_only' ? pill('amber', 'Test leads only') : pill('gray', 'Off')) + '</div>'
       + '<div class="crm-kv"><span>Indeed, Craigslist, phone, referrals, Meta Instant Forms</span>' + pill('gray', 'Add lead') + '</div>';
     o += '<div class="crm-grid-2"><div class="crm-stack">' + follow + panel('v2-accent-cyan', 'New applications', fresh.length, na) + '</div>'
-      + '<div class="crm-stack">' + panel('v2-accent-green', 'Free to claim', null, '<p class="crm-note">Returning drivers (after a reply or 30 days) arrive here in Phase 3.</p>')
+      + '<div class="crm-stack">' + panel('v2-accent-green', 'Free to claim', freeList().length,
+        (freeList().slice(0, 5).map(a => { const d = D.drv[a.driver_id]; return '<div class="crm-mini">' + whoCell(d, h(a.free_why || '') + ' · ' + h(reasonLabel(a.exit_reason).toLowerCase())) + '<button class="crm-btn-soft" type="button" data-crm-act="claim" data-id="' + h(a.id) + '">Claim</button></div>'; }).join('')
+          || '<p class="crm-note">No free leads. Drivers come here when they get back in touch, or 30 days after their attempt ended.</p>')
+        + '<p class="crm-note crm-mt">First recruiter to claim owns the new attempt.</p>')
       + panel('v2-accent-blue', 'Yard appointments · next 7 days', yard.length, yd)
       + panel('v2-accent-amber', 'Lead intake', null, intake) + '</div></div>';
     return o;
@@ -203,7 +237,7 @@
           const d = D.drv[a.driver_id], app = appOfAtt(a), late = D.tasks.some(t => t.attempt_id === a.id && T(t.due_at) < Date.now());
           return '<a class="crm-card' + (late ? ' is-late' : '') + '" href="' + profileHref(d.id) + '" data-crm-driver="' + h(d.id) + '" data-from="pipeline" draggable="true" data-att="' + h(a.id) + '">'
             + '<span class="crm-card-name">' + h(d.full_name) + testTag(d) + '</span>'
-            + '<span class="crm-card-ms">' + h(msLabel(a.milestone)) + '</span>'
+            + '<span class="crm-card-ms">' + h(a.n > 1 && a.milestone === 'app_received' ? 'Returning driver · attempt #' + a.n : msLabel(a.milestone)) + '</span>'
             + '<span class="crm-card-meta">' + h(app.source) + ' / ' + h(ownerName(a.owner_id)) + ' · ' + fmtAge(Date.now() - T(a.milestone_at)) + ' in step</span>'
             + '<span class="crm-card-next">' + (late ? '⚠ ' : '') + h(nextAction(a)) + '</span></a>';
         }).join('') + (cards.length ? '' : '<p class="crm-col-empty">No drivers here</p>') + '</section>';
@@ -216,15 +250,15 @@
     const q = S.q.trim().toLowerCase();
     const list = D.drivers.map(d => ({ d, a: currentAttempt(d.id) })).filter(x => x.a).map(x => ({ ...x, app: appOfAtt(x.a) }))
       .filter(x => !q || (x.d.full_name + ' ' + x.d.phone + ' ' + fmtPhone(x.d.phone) + ' ' + x.app.source + ' ' + x.app.ref).toLowerCase().includes(q))
-      .filter(x => S.filter === 'all' || (S.filter === 'review' ? !!x.d.review_with : x.a.status === S.filter))
+      .filter(x => S.filter === 'all' || (S.filter === 'review' ? !!x.d.review_with : S.filter === 'free' ? (x.a.is_free && !x.a.claimed_by) : x.a.status === S.filter))
       .sort((a, b) => T(b.app.received_at) - T(a.app.received_at));
     let o = head('All drivers', 'Applications, ownership and recruiting history across all sources',
       '<button class="v2-btn-primary" type="button" data-crm-act="add-lead">' + IC.plus + 'Add lead</button>');
     o += testBanner();
     o += '<div class="crm-toolbar"><input class="v2-input crm-search" type="search" placeholder="Search name, phone, source or APP number" value="' + h(S.q) + '" data-crm-input="q" aria-label="Search drivers"/>'
-      + seg('filter', [['all', 'All'], ['open', 'Active'], ['inactive', 'Inactive'], ['closed', 'Closed'], ['review', 'Needs review']], S.filter) + '</div>';
+      + seg('filter', [['all', 'All'], ['open', 'Active'], ['free', 'Free'], ['inactive', 'Inactive'], ['closed', 'Closed'], ['review', 'Needs review']], S.filter) + '</div>';
     let rows = list.map(x => {
-      const st = x.a.status === 'open' ? pill('blue', msShort(x.a.milestone)) : x.a.status === 'closed' ? pill('red', 'Closed by VGN') : pill('amber', 'Inactive');
+      const s = attStatus(x.a), st = pill(s[0], s[1]);
       const rev = x.d.review_with && D.drv[x.d.review_with] ? ' · <span class="crm-warn">same phone as ' + h(D.drv[x.d.review_with].full_name) + '</span>' : '';
       return '<tr data-crm-driver="' + h(x.d.id) + '" data-from="drivers" tabindex="0"><td>' + whoCell(x.d, h(fmtPhone(x.d.phone)) + rev) + '</td><td>' + h(x.app.source) + '</td><td>' + h(intakeLabel(x.app)) + '</td><td>' + st + '</td><td>' + h(ownerName(x.a.owner_id)) + '</td><td>' + h(x.app.ref) + '</td><td>' + h(fmtDate(x.app.received_at)) + '</td></tr>';
     }).join('');
@@ -240,24 +274,37 @@
     const atts = attemptsOf(d.id), a = atts[atts.length - 1], app = appOfAtt(a), open = a.status === 'open';
     const sub = [d.state, d.years_experience != null ? d.years_experience + ' years of driving experience' : 'Experience not recorded',
       d.otr_interest === 'yes' ? 'OTR lease interest confirmed' : d.otr_interest ? 'OTR lease interest: ' + d.otr_interest : 'OTR interest not recorded'].filter(Boolean).map(h).join(' · ');
-    let o = '<nav class="crm-crumb" aria-label="Breadcrumb"><a href="#/crm/' + h(S.from) + '" data-crm-go="' + h(PAGE_OF[S.from] || 'crm-drivers') + '">‹ ' + h(({ desk: 'Recruiter desk', pipeline: 'Pipeline', drivers: 'All drivers' })[S.from] || 'All drivers') + '</a></nav>';
-    o += head(h(d.full_name) + testTag(d), sub, open ? '<button class="v2-btn-primary" type="button" data-crm-act="call" data-id="' + h(a.id) + '">' + IC.phone + 'Log call</button>' : '');
+    const st = attStatus(a), canClaim = a.status === 'inactive' && a.is_free && !a.claimed_by, canReply = a.status === 'inactive' && !a.is_free && !a.claimed_by;
+    const actions = open
+      ? '<button class="v2-btn-ghost" type="button" data-crm-act="transfer" data-id="' + h(a.id) + '">' + IC.swap + 'Transfer</button><button class="v2-btn-primary" type="button" data-crm-act="call" data-id="' + h(a.id) + '">' + IC.phone + 'Log call</button>'
+      : canClaim ? '<button class="v2-btn-primary" type="button" data-crm-act="claim" data-id="' + h(a.id) + '">' + IC.claim + 'Claim lead</button>'
+      : canReply ? '<button class="v2-btn-ghost" type="button" data-crm-act="reply" data-id="' + h(a.id) + '">Driver got back in touch</button>' : '';
+    let o = '<nav class="crm-crumb" aria-label="Breadcrumb"><a href="#/crm/' + h(S.from) + '" data-crm-go="' + h(PAGE_OF[S.from] || 'crm-drivers') + '">‹ ' + h(({ desk: 'Recruiter desk', pipeline: 'Pipeline', drivers: 'All drivers', free: 'Free leads' })[S.from] || 'All drivers') + '</a></nav>';
+    o += head(h(d.full_name) + testTag(d), sub, actions);
     if (d.phone_bad) o += '<div class="crm-banner is-bad"><b>Wrong number:</b> ' + h(fmtPhone(d.phone)) + ' — calls and texts are blocked. <button class="crm-link" type="button" data-crm-act="fix-phone" data-id="' + h(d.id) + '">Correct the number</button></div>';
     if (d.review_with && D.drv[d.review_with]) o += '<div class="crm-banner is-warn"><b>Needs review:</b> same phone as <a href="' + profileHref(d.review_with) + '" data-crm-driver="' + h(d.review_with) + '" data-from="drivers">' + h(D.drv[d.review_with].full_name) + '</a>. Not merged automatically.</div>';
-    o += '<div class="crm-band"><div class="crm-band-item"><span>' + (open ? 'Current milestone' : 'Status') + '</span><b>' + h(open ? msLabel(a.milestone) : a.status) + '</b></div><div class="crm-band-item"><span>Assigned to</span><b>' + h(ownerName(a.owner_id)) + '</b></div><div class="crm-band-item"><span>Original source</span><b>' + h(app.source) + '</b></div><div class="crm-band-item"><span>Intake method</span><b>' + h(intakeLabel(app)) + '</b></div><div class="crm-band-item"><span>Attempt</span><b>#' + a.n + ' · ' + h(app.ref) + '</b></div></div>';
+    o += '<div class="crm-band"><div class="crm-band-item"><span>' + (open ? 'Current milestone' : 'Status') + '</span><b>' + h(open ? msLabel(a.milestone) : st[1]) + '</b></div><div class="crm-band-item"><span>' + (open ? 'Assigned to' : 'Owner when it ended') + '</span><b>' + h(ownerName(open ? a.owner_id : a.exit_owner_id)) + '</b></div><div class="crm-band-item"><span>Original source</span><b>' + h(app.source) + '</b></div><div class="crm-band-item"><span>Intake method</span><b>' + h(intakeLabel(app)) + '</b></div><div class="crm-band-item"><span>Attempt</span><b>#' + a.n + ' · ' + h(app.ref) + '</b></div></div>';
 
     const reached = {}; (p ? p.ms : []).filter(x => x.attempt_id === a.id).forEach(x => { reached[x.milestone] = x; });
     const tl = MS_ORDER.map(m => {
       const r = reached[m], cls = r ? (m === a.milestone && open ? 'is-now' : 'is-done') : 'is-todo';
+      const exitIdx = a.exit_milestone ? MS_ORDER.indexOf(a.exit_milestone) : -1;
+      const cls2 = !r && exitIdx >= 0 && MS_ORDER.indexOf(m) > exitIdx ? 'is-skip' : cls;
       let lbl = msLabel(m);
       if (m === 'first_conv' && a.wants_at) lbl += ' · driver wants to proceed';
-      return '<li class="crm-tl-row ' + cls + '"><span class="crm-tl-dot"></span><span class="crm-tl-date">' + (r ? h(fmtDate(r.at)) : 'Pending') + '</span><span class="crm-tl-lbl">' + h(lbl) + (r && r.by_name && r.by_name !== 'System' ? '<small>' + h(r.by_name) + '</small>' : '') + '</span></li>';
-    }).join('');
-    const acts = p ? p.acts : null;
+      if (m === 'mvr_approved' && a.qualified_at) lbl += ' · VGN qualified';
+      if (m === 'orientation' && a.appt_at) lbl += ' · ' + fmtDT(a.appt_at);
+      return '<li class="crm-tl-row ' + cls2 + '"><span class="crm-tl-dot"></span><span class="crm-tl-date">' + (r ? h(fmtDate(r.at)) : 'Pending') + '</span><span class="crm-tl-lbl">' + h(lbl) + (r && r.by_name && r.by_name !== 'System' ? '<small>' + h(r.by_name) + '</small>' : '') + '</span></li>';
+    }).join('') + (a.exit_at ? '<li class="crm-tl-row is-exit"><span class="crm-tl-dot"></span><span class="crm-tl-date">' + h(fmtDate(a.exit_at)) + '</span><span class="crm-tl-lbl">Attempt ended · ' + h(reasonLabel(a.exit_reason)) + '<small>decided by ' + h(a.exit_decided_by || '—') + ' · recorded by ' + h(a.exit_recorded_by || '—') + '</small></span></li>' : '');
+    const acts = p ? p.acts : null, nOf = Object.fromEntries(atts.map(x => [x.id, x.n]));
     const hist = acts == null ? '<p class="crm-note">Loading…</p>' : acts.length
-      ? '<ul class="crm-act">' + acts.map(x => '<li><span class="crm-act-when">' + h(fmtDT(x.at)) + '</span><span class="crm-act-what">' + h(x.body) + '<small>' + h(x.actor_name) + '</small></span></li>').join('') + '</ul>'
+      ? '<ul class="crm-act">' + acts.map(x => '<li><span class="crm-act-when">' + h(fmtDT(x.at)) + '</span><span class="crm-act-what">' + h(x.body) + '<small>' + h(x.actor_name) + (atts.length > 1 ? ' · attempt #' + nOf[x.attempt_id] : '') + '</small></span></li>').join('') + '</ul>'
       : '<p class="crm-note">No history yet.</p>';
-    const left = panel('v2-accent-blue', 'Recruiting timeline', 'Attempt #' + a.n, '<ul class="crm-tl">' + tl + '</ul>') + panel('v2-accent-cyan', 'Dated history', acts ? acts.length : null, hist);
+    let left = panel('v2-accent-blue', 'Recruiting timeline', 'Attempt #' + a.n, '<ul class="crm-tl">' + tl + '</ul>') + panel('v2-accent-cyan', 'Dated history', acts ? acts.length : null, hist);
+    if (atts.length > 1) {
+      left += panel('v2-accent-amber', 'Earlier attempts', atts.length - 1, atts.slice(0, -1).reverse().map(x =>
+        '<div class="crm-kv"><span>Attempt #' + x.n + ' · ' + h(fmtDate(x.created_at)) + ' – ' + h(x.exit_at ? fmtDate(x.exit_at) : '…') + '<small class="crm-sub">owner ' + h(ownerName(x.exit_owner_id)) + ' · ended at ' + h(msShort(x.exit_milestone || x.milestone)) + (x.claimed_by ? ' · claimed back by ' + h(x.claimed_by) : '') + '</small></span><b>' + h(reasonLabel(x.exit_reason)) + '</b></div>').join(''));
+    }
 
     let right = '';
     if (open) {
@@ -267,8 +314,19 @@
       if (a.milestone === 'app_received') b += '<button class="v2-btn-primary crm-mt" type="button" data-crm-act="call" data-id="' + h(a.id) + '">' + IC.phone + 'Log first call</button>';
       else if (a.milestone === 'first_conv') b += '<div class="crm-btnrow crm-mt"><button class="v2-btn-primary" type="button" data-crm-act="docs" data-id="' + h(a.id) + '">Request documents</button>' + (a.wants_at ? '' : '<button class="v2-btn-ghost" type="button" data-crm-act="wants" data-id="' + h(a.id) + '">Driver wants to proceed</button>') + '</div>';
       else if (a.milestone === 'docs_requested') b += '<button class="v2-btn-primary crm-mt" type="button" data-crm-act="docs-in" data-id="' + h(a.id) + '">Record documents received</button><p class="crm-note crm-mt">Drivers send documents through IntelliApp, text or email. The CRM records the step only.</p>';
-      else b += '<p class="crm-note crm-mt">MVR decision, Clearinghouse, drug test and orientation are recorded here from Phase 3.</p>';
+      else if (a.milestone === 'mvr_review') b += '<button class="v2-btn-primary crm-mt" type="button" data-crm-act="mvr" data-id="' + h(a.id) + '">Record MVR decision</button>';
+      else if (NEXT[a.milestone]) b += '<button class="v2-btn-primary crm-mt" type="button" data-crm-act="step" data-id="' + h(a.id) + '">' + h(NEXT[a.milestone][1]) + '</button>'
+        + (a.milestone === 'dt_scheduled' && a.test_scheduled_at ? '<p class="crm-note crm-mt">Test booked for ' + h(fmtDT(a.test_scheduled_at)) + '. The result reminder starts when you record it completed.</p>' : '');
+      else if (a.milestone === 'orientation') b += '<p class="crm-ok crm-mt">Final milestone' + (a.appt_at ? ': ' + h(fmtDay(a.appt_at)) + ', ' + h(fmtTime(a.appt_at)) + ' at the yard' : '') + '.</p>';
       right += panel(tasks.some(t => T(t.due_at) < Date.now()) ? 'v2-accent-amber' : 'v2-accent-green', 'Next action', tasks.length ? tasks.length + ' open' : null, b);
+    } else {
+      let b = '<div class="crm-kv"><span>Ended</span><b>' + h(fmtDT(a.exit_at)) + '</b></div><div class="crm-kv"><span>Stage at exit</span><b>' + h(msShort(a.exit_milestone)) + '</b></div>'
+        + '<div class="crm-kv"><span>Reason</span><b>' + h(reasonLabel(a.exit_reason)) + '</b></div><div class="crm-kv"><span>Decided by</span><b>' + h(a.exit_decided_by || '—') + '</b></div><div class="crm-kv"><span>Recorded by</span><b>' + h(a.exit_recorded_by || '—') + '</b></div>';
+      if (a.status === 'closed') b += '<p class="crm-note crm-mt">Closed by VGN: no automatic return and no outreach.</p>';
+      else if (a.claimed_by) b += '<p class="crm-note crm-mt">Claimed back by ' + h(a.claimed_by) + (a.claimed_at ? ' on ' + h(fmtDate(a.claimed_at)) : '') + '.</p>';
+      else if (canClaim) b += '<p class="crm-ok crm-mt">Free to claim · ' + h((a.free_why || '').toLowerCase()) + (a.free_at ? ' (' + h(fmtDate(a.free_at)) + ')' : '') + '.</p><button class="v2-btn-primary" type="button" data-crm-act="claim" data-id="' + h(a.id) + '">' + IC.claim + 'Claim lead</button>';
+      else b += '<p class="crm-note crm-mt">Back in the free queue on ' + h(a.return_at ? fmtDate(a.return_at) : '—') + ' (day ' + h(D.settings.return_days || 30) + '), or as soon as the driver gets back in touch.</p><button class="v2-btn-ghost" type="button" data-crm-act="reply" data-id="' + h(a.id) + '">Driver got back in touch</button>';
+      right += panel(a.status === 'closed' ? 'v2-accent-red' : 'v2-accent-amber', 'Attempt ended', null, b);
     }
     right += panel('v2-accent-cyan', 'Contact', null,
       '<div class="crm-kv"><span>Phone</span><b>' + h(fmtPhone(d.phone)) + (d.phone_bad ? ' ' + pill('red', 'Wrong number') : '') + '</b></div>'
@@ -278,7 +336,7 @@
     right += panel('v2-accent-green', 'Driver wants to proceed', a.wants_at ? 'Recorded' : null,
       a.wants_at ? '<p class="crm-note">Recorded by ' + h(a.wants_by || '—') + ' on ' + h(fmtDate(a.wants_at)) + '. This is the proposed Meta pre-screen signal; nothing is sent to Meta until Phase 5.</p>'
         : '<p class="crm-note">Record it only after the driver hears the OTR lease position and agrees to continue, before screening.</p>');
-    right += panel('v2-accent-red', 'Record an outcome', null, '<p class="crm-note">Ending an attempt (who decided, the reason, the stage) and transfers between Carl and Ray arrive in Phase 3. A missed call never closes an attempt.</p>');
+    if (open) right += panel('v2-accent-red', 'Record an outcome', null, '<p class="crm-note">If this attempt ends, record who decided, the reason and the stage where it ended. A missed call alone never closes it.</p><button class="v2-btn-ghost crm-mt" type="button" data-crm-act="end" data-id="' + h(a.id) + '">End this attempt</button>');
     o += '<div class="crm-grid-2 crm-profile"><div class="crm-stack">' + left + '</div><div class="crm-stack">' + right + '</div></div>';
     return o;
   }
@@ -291,6 +349,25 @@
     ]);
     if (acts.error || ms.error) throw (acts.error || ms.error);
     return (profileCache[driverId] = { acts: acts.data || [], ms: ms.data || [] });
+  }
+
+  /* ════════════════════════ FREE LEADS ════════════════════════ */
+  function freeLeads() {
+    const list = freeList();
+    let o = head('Free leads', 'Drivers whose attempt ended and who are ready again: they got back in touch, or ' + h(D.settings.return_days || 30) + ' days passed. Carl or Ray can claim.');
+    o += testBanner();
+    let rows = list.map(a => {
+      const d = D.drv[a.driver_id], app = appOfAtt(a);
+      return '<tr><td><a class="crm-a" href="' + profileHref(d.id) + '" data-crm-driver="' + h(d.id) + '" data-from="free">' + whoCell(d, h(app.source) + ' · ' + h(app.ref)) + '</a></td>'
+        + '<td>' + h(a.free_why || '—') + '<small class="crm-sub">' + h(a.free_at ? fmtDT(a.free_at) : '') + '</small></td>'
+        + '<td>' + h(reasonLabel(a.exit_reason)) + '<small class="crm-sub">at ' + h(msShort(a.exit_milestone)) + ', ' + h(fmtDate(a.exit_at)) + '</small></td>'
+        + '<td><span class="crm-mlabel">Prior owner: </span>' + h(ownerName(a.exit_owner_id)) + '</td>'
+        + '<td class="crm-actions-cell"><button class="crm-btn-soft" type="button" data-crm-act="claim" data-id="' + h(a.id) + '">' + IC.claim + 'Claim lead</button></td></tr>';
+    }).join('') || '<tr><td colspan="5" class="crm-empty">No free leads right now. Use “Driver got back in touch” on an inactive driver’s profile to release one early.</td></tr>';
+    o += '<section class="v2-table-card"><div class="crm-block-head"><h2>Ready to claim</h2><span class="crm-note">' + plural(list.length, 'driver') + '</span></div>'
+      + '<div class="v2-table-wrap"><table class="v2-table crm-table"><thead><tr><th>Driver</th><th>Why available</th><th>Previous outcome</th><th>Prior owner</th><th>Action</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+      + '<div class="crm-foot"><b>Claiming starts a new recruiting attempt.</b> The original source, the earlier attempt and its history stay on the profile. If Carl and Ray click at the same moment, one wins and the other is told who did.</div></section>';
+    return o;
   }
 
   /* ════════════════════════ LATER-PHASE PAGES (honest) ════════════════════════ */
@@ -308,9 +385,10 @@
         '<div class="crm-set"><h3>Who can open the CRM</h3><p>Admins, plus the recruiting team below. Recruiters get only the CRM, Driver Leads, Calendar, Reports and a read-only Safety Log. Other dispatchers do not see it.</p>' + team + '</div>'
         + '<div class="crm-set"><h3>New website lead owner</h3>' + (admin
           ? '<select class="v2-select" data-crm-change="assign" aria-label="New website lead owner">' + Object.keys(assign).map(k => '<option value="' + k + '"' + (k === s.assign_mode ? ' selected' : '') + '>' + h(assign[k]) + '</option>').join('') + '</select>'
-          : '<p>' + h(assign[s.assign_mode] || s.assign_mode) + '</p>') + ' ' + pill('amber', 'To confirm with VGN') + '</div>'
+          : '<p>' + h(assign[s.assign_mode] || s.assign_mode) + '</p>') + ' ' + pill('green', 'Decided Dec 4') + '</div>'
         + '<div class="crm-set"><h3>Working timezone</h3><p>' + h(s.timezone || TZ) + ': callbacks, next-day reminders and reports.</p></div>'
-        + '<div class="crm-set"><h3>Document follow-up</h3><p>Next day at ' + h(s.doc_reminder_hour) + ':00 if documents are still missing.</p></div>')
+        + '<div class="crm-set"><h3>Reminders and returns</h3><p>Documents: next day at ' + h(s.doc_reminder_hour) + ':00 if still missing. Drug-test result: '
+        + h(s.test_result_hours || 48) + ' hours after the test was completed. An ended (not VGN-closed) attempt returns to the free queue on day ' + h(s.return_days || 30) + ', or as soon as the driver gets back in touch.</p></div>')
       + panel('v2-accent-amber', 'Integrations', null,
         '<div class="crm-set"><h3>Website intake</h3>' + pill(mode[0], mode[1]) + (s.test_mode ? ' ' + pill('amber', 'Test mode on') : '') + '</div>'
         + '<div class="crm-set"><h3>Phone and messaging</h3><p>Google Voice for recruiter calls. Automated texts need a business provider (Phase 5).</p></div>'
@@ -416,6 +494,82 @@
   }
   function infoModal(title, html) { openModal({ title, body: html, ok: null }); }
 
+  /* Screening steps after the MVR: one step at a time; approvals need a tick. */
+  function stepModal(attId) {
+    const a = D.attempts.find(x => x.id === attId), d = D.drv[a.driver_id], step = NEXT[a.milestone];
+    if (!step) return;
+    const [to, verb, confirm, when, past] = step;
+    let body = '<p class="crm-note">From <b>' + h(msLabel(a.milestone)) + '</b> to <b>' + h(msLabel(to)) + '</b>. Saved with your name and the time.</p>';
+    if (confirm) body += '<label class="crm-check"><input type="checkbox" name="confirmed" value="1"/> I confirm: ' + h(msLabel(to).toLowerCase()) + '</label>';
+    if (when) body += field(past ? 'When was it completed? (Chicago)' : 'Date and time (Chicago)', '<input class="v2-input" type="datetime-local" name="when" value="' + isoToInput(past ? Date.now() : addDays(Date.now(), 1, 9, 0)) + '"/>',
+      to === 'dt_completed' ? 'The ' + h(D.settings.test_result_hours || 48) + '-hour result reminder counts from this time.' : to === 'dt_scheduled' ? 'Booking the test does not start the result reminder.' : to === 'orientation' ? 'The final milestone.' : '');
+    openModal({ title: h(verb) + ' · ' + h(d.full_name), body, ok: 'Save',
+      validate: v => (confirm && !v.confirmed) ? 'Tick the confirmation first.' : (when && !inputToIso(v.when)) ? 'Pick the date and time.' : null,
+      onOk: v => call('crm_advance', { p_attempt: attId, p_to: to, p_confirmed: !!v.confirmed, p_when: when ? inputToIso(v.when) : null, p_years: null, p_otr: null }) });
+  }
+  function mvrModal(attId) {
+    const a = D.attempts.find(x => x.id === attId), d = D.drv[a.driver_id];
+    openModal({
+      title: 'MVR decision · ' + h(d.full_name),
+      body: '<div class="crm-radios" role="radiogroup" aria-label="MVR decision"><label class="crm-chip-radio"><input type="radio" name="dec" value="approve" checked/><span>MVR approved</span></label><label class="crm-chip-radio"><input type="radio" name="dec" value="decline"/><span>MVR declined</span></label></div>'
+        + '<div data-show="approve"><div class="crm-row2">' + field('Years of driving', '<input class="v2-input" type="number" min="0" max="70" name="years" value="' + (d.years_experience == null ? '' : d.years_experience) + '"/>') + field('OTR lease interest', otrSelect(d.otr_interest)) + '</div>'
+        + '<p class="crm-note">“VGN qualified” = 2+ years + OTR lease interest + MVR approved. Internal only, never shared.</p></div>'
+        + '<div data-show="decline"><p class="crm-warn">Ends the attempt as “MVR declined”, decided by VGN: no automatic return, no outreach.</p>' + field('Note (optional, internal)', '<input class="v2-input" name="note" maxlength="200"/>') + '</div>'
+        + '<label class="crm-check"><input type="checkbox" name="confirmed" value="1"/> I confirm VGN reviewed the MVR and made this decision</label>',
+      ok: 'Save',
+      onChange: f => { const ap = f.dec.value === 'approve'; f.querySelector('[data-show=approve]').hidden = !ap; f.querySelector('[data-show=decline]').hidden = ap; },
+      validate: v => !v.confirmed ? 'Tick the confirmation first.' : null,
+      onOk: v => call('crm_mvr_decision', { p_attempt: attId, p_approved: v.dec === 'approve', p_confirmed: true,
+        p_years: v.dec === 'approve' && v.years !== '' && v.years != null ? parseInt(v.years, 10) : null,
+        p_otr: v.dec === 'approve' && v.otr ? v.otr : null, p_note: v.dec === 'decline' ? (v.note || null) : null }),
+    });
+  }
+  function transferModal(attId) {
+    const a = D.attempts.find(x => x.id === attId), d = D.drv[a.driver_id];
+    const others = D.team.filter(t => t.active && t.user_id !== a.owner_id).map(t => t.display_name).sort();
+    if (!others.length) { toast('There is no other recruiter to hand this driver to.', true); return; }
+    openModal({ title: 'Transfer · ' + h(d.full_name),
+      body: '<p class="crm-note">Now owned by <b>' + h(ownerName(a.owner_id)) + '</b>. Open follow-ups and promised callbacks move with the driver; due times stay the same.</p>'
+        + field('New owner', '<select class="v2-select" name="to">' + others.map(n => '<option>' + h(n) + '</option>').join('') + '</select>')
+        + field('Note (optional)', '<input class="v2-input" name="note" maxlength="200"/>'),
+      ok: 'Transfer', onOk: v => call('crm_transfer', { p_attempt: attId, p_to_name: v.to, p_note: v.note || null }) });
+  }
+  function endModal(attId) {
+    const a = D.attempts.find(x => x.id === attId), d = D.drv[a.driver_id];
+    const grp = g => Object.keys(REASONS).filter(k => REASONS[k][1] === g).map(k => '<option value="' + k + '">' + h(REASONS[k][0]) + '</option>').join('');
+    openModal({ title: 'End this attempt · ' + h(d.full_name),
+      body: '<p class="crm-note">Stage at exit: <b>' + h(msLabel(a.milestone)) + '</b>. Saved with your name as the person recording it.</p>'
+        + field('Reason', '<select class="v2-select" name="reason"><option value="">Choose…</option><optgroup label="Inactive: can return later">' + grp('inactive') + '</optgroup><optgroup label="Closed by VGN: no automatic return">' + grp('closed') + '</optgroup></select>')
+        + field('Who decided?', '<select class="v2-select" name="by"><option>Driver</option><option>VGN</option><option>Unknown</option></select>', 'The person recording and the party deciding can differ.')
+        + '<p class="crm-note" data-hint></p>' + field('Note (optional, internal)', '<input class="v2-input" name="note" maxlength="200"/>'),
+      ok: 'End attempt',
+      onChange: f => {
+        const r = REASONS[f.reason.value];
+        if (r) { f.by.value = r[2]; f.by.disabled = r[1] === 'closed'; }
+        f.querySelector('[data-hint]').textContent = !r ? '' : r[1] === 'closed' ? 'Closed by VGN: no outreach and no automatic return.'
+          : 'Inactive: back in the free queue on day ' + (D.settings.return_days || 30) + ', or as soon as the driver gets back in touch.';
+      },
+      validate: v => !v.reason ? 'Pick a reason.' : null,
+      onOk: v => call('crm_end_attempt', { p_attempt: attId, p_reason: v.reason, p_decided_by: v.by || REASONS[v.reason][2], p_note: v.note || null }) });
+  }
+  function replyModal(attId) {
+    const a = D.attempts.find(x => x.id === attId), d = D.drv[a.driver_id];
+    openModal({ title: 'Driver got back in touch · ' + h(d.full_name),
+      body: '<p class="crm-note">Releases the driver to the free queue now, instead of on ' + h(a.return_at ? fmtDate(a.return_at) : 'day 30') + '. Carl or Ray then claims to start a new attempt.</p>'
+        + field('What did they say? (optional)', '<textarea class="v2-input" name="text" rows="2" maxlength="300"></textarea>'),
+      ok: 'Release to free queue', onOk: v => call('crm_record_reply', { p_attempt: attId, p_text: v.text || null, p_reply_id: null }) });
+  }
+  async function claimFlow(attId) {
+    const a = D.attempts.find(x => x.id === attId);
+    const finish = async r => { if (r.error) { toast(r.error, true); await refresh(); return; } toast(r.msg); await refresh(); openDriver(a.driver_id, S.from === 'free' ? 'free' : 'drivers'); };
+    if (myName()) return finish(await call('crm_claim', { p_attempt: attId, p_owner_name: null }));
+    // Admin (not a recruiter): choose who takes the driver.
+    const names = D.team.filter(t => t.active).map(t => t.display_name).sort();
+    openModal({ title: 'Claim · ' + h(D.drv[a.driver_id].full_name),
+      body: field('Who takes this driver?', '<select class="v2-select" name="owner">' + names.map(n => '<option>' + h(n) + '</option>').join('') + '</select>', 'They own the new attempt.'),
+      ok: 'Claim', onOk: async v => { const r = await call('crm_claim', { p_attempt: attId, p_owner_name: v.owner }); if (r.error) return r; return { msg: r.msg, after: () => openDriver(a.driver_id, 'drivers') }; } });
+  }
+
   /* ════════════════════════ RENDER + ROUTING ════════════════════════ */
   let _c = null, _page = null, _seq = 0;
   async function render(c, page) {
@@ -437,7 +591,7 @@
     const p = _page;
     const html = p === 'crm-desk' ? desk() : p === 'crm-pipeline' ? pipeline() : p === 'crm-drivers' ? drivers() : p === 'crm-driver' ? profile(profileCache[S.driverId])
       : p === 'crm-settings' ? settings()
-      : p === 'crm-free' ? later('Free leads', 'Phase 3', 'Inactive drivers who reply, or reach day 30, will appear here for Carl or Ray to claim. The first claim starts a new attempt and keeps the earlier history.')
+      : p === 'crm-free' ? freeLeads()
       : p === 'crm-outreach' ? later('Inactive outreach', 'Phase 5', 'Automated SMS and email to inactive drivers with consent, in test mode first, through a business messaging provider, never the Google Voice line.')
       : p === 'crm-reports' ? later('Recruiting reports', 'Phase 4', 'Weekly losses with reasons and who decided, stage conversion, current waits and results by original source, all from the same records as the desk.')
       : p === 'crm-meta' ? later('Meta feedback', 'Phase 5', 'The “Driver wants to proceed” signal is already recorded on each profile. Sending it to Meta, test receipts first, comes in Phase 5.')
@@ -492,6 +646,12 @@
     docs: async el => { el.disabled = true; const r = await call('crm_request_docs', { p_attempt: el.dataset.id }); toast(r.error || r.msg, !!r.error); await refresh(); },
     wants: async el => { el.disabled = true; const r = await call('crm_record_wants', { p_attempt: el.dataset.id }); toast(r.error || r.msg, !!r.error); await refresh(); },
     'docs-in': async el => { el.disabled = true; const r = await call('crm_docs_received', { p_attempt: el.dataset.id }); toast(r.error || r.msg, !!r.error); await refresh(); },
+    step: el => stepModal(el.dataset.id),
+    mvr: el => mvrModal(el.dataset.id),
+    transfer: el => transferModal(el.dataset.id),
+    end: el => endModal(el.dataset.id),
+    reply: el => replyModal(el.dataset.id),
+    claim: async el => { el.disabled = true; await claimFlow(el.dataset.id); },
     'modal-close': () => closeModal(),
     'modal-bg': (el, e) => { if (e.target === el) closeModal(); },
   };
