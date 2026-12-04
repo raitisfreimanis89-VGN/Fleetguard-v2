@@ -14,6 +14,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: read   # lets the wait step below see this run's uploaded artifact
 
 concurrency:
   group: pages
@@ -79,5 +80,27 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: '.'
+
+      # GitHub sometimes lists a just-uploaded artifact a few seconds late, and
+      # deploy-pages then fails with 'No artifacts named "github-pages" were
+      # found' although the upload succeeded. Seen 2026-12-04: artifact created
+      # 16:58:01, looked up at 16:58:01, "Found 0". It hit roughly half of that
+      # day's deploys, at random, while githubstatus.com showed all green.
+      # Wait until the artifact is visible (every 5 s, at most 90 s), then deploy.
+      - name: Wait until GitHub lists the uploaded site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 18); do
+            # On an API error gh prints the error JSON: count anything that is
+            # not a plain number as "not listed yet".
+            n=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" \
+                  --jq '[.artifacts[] | select(.name == "github-pages")] | length' 2>/dev/null) || n=0
+            case "$n" in ''|*[!0-9]*) n=0 ;; esac
+            if [ "$n" -ge 1 ]; then echo "artifact visible after $(( (i - 1) * 5 ))s"; exit 0; fi
+            sleep 5
+          done
+          echo "::warning::artifact still not listed after 90s - trying the deploy anyway"
+
       - uses: actions/deploy-pages@v5
         id: deployment
