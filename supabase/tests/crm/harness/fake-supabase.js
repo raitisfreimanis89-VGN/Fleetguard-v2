@@ -6,13 +6,14 @@
   'use strict';
   const as = (new URLSearchParams(location.search).get('as') || 'admin').toLowerCase();
   const USERS = {
-    admin: { id: 'u-admin', email: 'admin@example.test', role: 'admin' },
+    admin: { id: 'u-admin', email: 'admin@example.test', role: 'admin', staff: 'Morgan' },
+    admin2: { id: 'u-admin2', email: 'admin2@example.test', role: 'admin' },
     carl:  { id: 'u-carl',  email: 'carl@example.test',  role: 'dispatcher', crm: 'Carl' },
     ray:   { id: 'u-ray',   email: 'ray@example.test',   role: 'dispatcher', crm: 'Ray' },
     disp:  { id: 'u-disp',  email: 'disp@example.test',  role: 'dispatcher' },
   };
   const ME = USERS[as] || USERS.admin;
-  const KEY = 'fake_crm_db_v6';
+  const KEY = 'fake_crm_db_v7';
   const now = () => Date.now();
   const iso = t => new Date(t).toISOString();
   const H = 3600e3, D = 24 * H;
@@ -26,11 +27,12 @@
         test_result_hours: 48, return_days: 30, outreach_mode: 'test', outreach_cadence: [{ day: 1, ch: 'sms' }, { day: 7, ch: 'email' }, { day: 14, ch: 'sms' }, { day: 29, ch: 'sms' }],
         outreach_hour_from: 9, outreach_hour_to: 18, meta_mode: 'test', meta_share_website: false }],
       crm_outreach_messages: [], crm_consent_log: [], crm_meta_events: [],
+      crm_staff_names: [{ user_id: 'u-admin', display_name: 'Morgan' }],
       appSeq: 1001 };
     const mk = (name, phone, source, intake, owner, path) => {
       const t0 = now() - path[0][1];
       const drv = { id: id('drv'), full_name: name, phone, state: null, years_experience: null, otr_interest: null, phone_bad: false, sms_consent: intake === 'form', sms_opt_out: false, email_opt_out: false, review_with: null, is_test: true, created_at: iso(t0) };
-      const app = { id: id('app'), ref: 'APP-' + db.appSeq++, driver_id: drv.id, lead_id: null, source, intake, meta_lead_id: null, preference: null, program: null, received_at: iso(t0), is_test: true };
+      const app = { id: id('app'), ref: 'APP-' + db.appSeq++, driver_id: drv.id, lead_id: null, source, intake, meta_lead_id: null, preference: null, program: null, received_at: iso(t0), is_test: true, created_by: intake === 'manual' ? (owner || 'u-admin') : null };
       const att = { id: id('att'), application_id: app.id, driver_id: drv.id, n: 1, owner_id: owner, milestone: 'app_received', milestone_at: iso(t0), status: 'open', wants_at: null, wants_by: null, is_test: true, created_at: iso(t0) };
       db.crm_drivers.push(drv); db.crm_applications.push(app); db.crm_attempts.push(att);
       const who = db.crm_team.find(t => t.user_id === owner)?.display_name || 'System';
@@ -43,7 +45,8 @@
       return att;
     };
     mk('Test Indeed Driver', '+15550101001', 'Indeed', 'form', 'u-ray', [['app_received', 2 * H]]);
-    mk('Amir Price', '+15550101187', 'Indeed', 'manual', 'u-carl', [['app_received', 20 * H]]);
+    const ap1 = mk('Amir Price', '+15550101187', 'Indeed', 'manual', 'u-carl', [['app_received', 20 * H]]);
+    db.crm_applications.find(x => x.id === ap1.application_id).created_by = 'u-ray';   // Ray added it for Carl
     const e = mk('Elliot Reed', '+15550107781', 'Indeed', 'manual', 'u-carl', [['app_received', 50 * H], ['first_conv', 30 * H], ['docs_requested', 30 * H]]);
     db.crm_tasks.push({ id: id('tsk'), attempt_id: e.id, driver_id: e.driver_id, owner_id: 'u-carl', kind: 'docs', label: 'Follow up on documents', due_at: iso(now() - 6 * H), status: 'open', milestone: 'docs_requested' });
     const s = mk('Sofia Hayes', '+15550106624', 'Craigslist', 'form', 'u-ray', [['app_received', 26 * H], ['first_conv', 22 * H]]);
@@ -85,6 +88,7 @@
     // New leads nobody owns yet ("Nobody — first to claim")
     mk('Avery Newlead', '+15550108801', 'Indeed', 'form', null, [['app_received', 58 * 60e3]]);
     mk('Blake Newlead', '+15550108802', 'Indeed', 'form', null, [['app_received', 2 * D]]);
+    mk('Casey Walkin', '+15550108803', 'Phone call', 'manual', null, [['app_received', 25 * 60e3]]);   // added by the admin, no owner
     return db;
   }
   let DB; try { DB = JSON.parse(localStorage.getItem(KEY)); } catch (e) { DB = null; }
@@ -95,8 +99,9 @@
   window.__fakeDB = () => DB;
 
   const canRead = () => ME.role === 'admin' || !!ME.crm;
-  const actor = () => ME.crm || (ME.role === 'admin' ? 'Admin' : 'System');
-  const CRM_TABLES = new Set(['crm_team', 'crm_drivers', 'crm_applications', 'crm_attempts', 'crm_attempt_milestones', 'crm_activities', 'crm_tasks', 'crm_settings', 'crm_outreach_messages', 'crm_consent_log', 'crm_meta_events']);
+  const nameOf = uid => uid ? ((DB.crm_team.find(t => t.user_id === uid) || DB.crm_staff_names.find(t => t.user_id === uid) || {}).display_name || (Object.values(USERS).find(u => u.id === uid && u.role === 'admin') ? 'Admin' : null)) : null;
+  const actor = () => ME.crm || (ME.role === 'admin' ? nameOf(ME.id) || 'Admin' : 'System');
+  const CRM_TABLES = new Set(['crm_team', 'crm_drivers', 'crm_applications', 'crm_attempts', 'crm_attempt_milestones', 'crm_activities', 'crm_tasks', 'crm_settings', 'crm_outreach_messages', 'crm_consent_log', 'crm_meta_events', 'crm_staff_names']);
 
   function builder(table) {
     const st = { filters: [], order: null, limit: null, single: false, maybe: false, op: 'select', vals: null };
@@ -236,7 +241,7 @@
       const phone = '+1' + digits, match = DB.crm_drivers.find(d => d.phone === phone);
       const owner = (DB.crm_team.find(t => t.display_name === p.p_owner_name) || DB.crm_team.find(t => t.display_name === ME.crm) || {}).user_id || null;
       const drv = { id: id('drv'), full_name: p.p_name, phone, email: null, phone_bad: false, sms_consent: !!p.p_sms_consent, sms_opt_out: false, email_consent: false, email_opt_out: false, review_with: match ? match.id : null, is_test: true, created_at: iso(now()) };
-      const app = { id: id('app'), ref: 'APP-' + DB.appSeq++, driver_id: drv.id, source: p.p_source, intake: 'manual', meta_lead_id: p.p_meta_lead_id, received_at: iso(now()), is_test: true };
+      const app = { id: id('app'), ref: 'APP-' + DB.appSeq++, driver_id: drv.id, source: p.p_source, intake: 'manual', meta_lead_id: p.p_meta_lead_id, received_at: iso(now()), is_test: true, created_by: ME.id };
       const a = { id: id('att'), application_id: app.id, driver_id: drv.id, n: 1, owner_id: owner, milestone: 'app_received', milestone_at: iso(now()), status: 'open', is_test: true, created_at: iso(now()) };
       DB.crm_drivers.push(drv); DB.crm_applications.push(app); DB.crm_attempts.push(a);
       DB.crm_attempt_milestones.push({ attempt_id: a.id, milestone: 'app_received', at: iso(now()), by_name: actor() });
@@ -304,7 +309,7 @@
       if (a.status === 'inactive' && !a.claimed_by && !a.is_free) Object.assign(a, { is_free: true, free_at: iso(now()), free_why: 'Got back in touch' });
       return { msg: 'Saved. The driver is in the free queue now.' };
     },
-    crm_unclaimed: () => DB.crm_attempts.filter(a => a.status === 'open' && !a.owner_id).map(a => { const ap = DB.crm_applications.find(x => x.id === a.application_id), d = drv(a.driver_id); return { attempt_id: a.id, driver_id: d.id, name: d.full_name, source: ap.source, intake: ap.intake, ref: ap.ref, received_at: ap.received_at, is_test: a.is_test }; }).sort((x, y) => (x.received_at < y.received_at ? 1 : -1)),
+    crm_unclaimed: () => DB.crm_attempts.filter(a => a.status === 'open' && !a.owner_id).map(a => { const ap = DB.crm_applications.find(x => x.id === a.application_id), d = drv(a.driver_id); return { attempt_id: a.id, driver_id: d.id, name: d.full_name, source: ap.source, intake: ap.intake, ref: ap.ref, received_at: ap.received_at, is_test: a.is_test, added_by: ap.intake === 'form' ? null : nameOf(ap.created_by) }; }).sort((x, y) => (x.received_at < y.received_at ? 1 : -1)),
     crm_claim: p => {
       const a = att(p.p_attempt);
       if (a && a.status === 'open') {

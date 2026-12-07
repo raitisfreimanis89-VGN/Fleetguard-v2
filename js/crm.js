@@ -81,10 +81,12 @@
   async function load(force) {
     if (D && !force && Date.now() - D.at < 30e3) return D;
     const q = (t, cols) => sb.from(t).select(cols);
+    // Names of admins who add leads (not recruiters). Optional: a missing list only means "Admin".
+    const staffP = q('crm_staff_names', 'user_id,display_name').then(r => r, () => ({ data: [] }));
     const res = await Promise.all([
       q('crm_team', 'user_id,display_name,active'),
       q('crm_drivers', 'id,full_name,phone,email,state,years_experience,otr_interest,phone_bad,sms_consent,sms_opt_out,email_consent,email_opt_out,review_with,is_test,created_at'),
-      q('crm_applications', 'id,ref,driver_id,lead_id,source,intake,meta_lead_id,share_status,preference,program,received_at,is_test'),
+      q('crm_applications', 'id,ref,driver_id,lead_id,source,intake,meta_lead_id,share_status,preference,program,received_at,is_test,created_by'),
       q('crm_attempts', 'id,application_id,driver_id,n,owner_id,milestone,milestone_at,status,wants_at,wants_by,qualified_at,qualified_by,appt_at,test_scheduled_at,test_done_at,exit_milestone,exit_at,exit_reason,exit_decided_by,exit_recorded_by,exit_owner_id,return_at,is_free,free_at,free_why,claimed_by,claimed_at,outreach_state,is_test,created_at'),
       q('crm_tasks', 'id,attempt_id,driver_id,owner_id,kind,label,due_at,status').eq('status', 'open'),
       q('crm_settings', 'intake_mode,test_mode,assign_mode,timezone,doc_reminder_hour,test_result_hours,return_days,outreach_mode,outreach_cadence,outreach_hour_from,outreach_hour_to,meta_mode,meta_share_website').eq('id', 1).maybeSingle(),
@@ -95,6 +97,8 @@
     const [team, drivers, apps, attempts, tasks, settings, msgs] = res.map(r => r.data);
     D = { team: team || [], drivers: drivers || [], apps: apps || [], attempts: attempts || [], tasks: tasks || [], settings: settings || {}, msgs: msgs || [], at: Date.now() };
     D.teamName = Object.fromEntries(D.team.map(t => [t.user_id, t.display_name]));
+    const staff = await staffP;
+    D.staffName = Object.fromEntries(((staff && !staff.error && staff.data) || []).map(t => [t.user_id, t.display_name]));
     D.drv = Object.fromEntries(D.drivers.map(d => [d.id, d]));
     D.app = Object.fromEntries(D.apps.map(a => [a.id, a]));
     profileCache = {};
@@ -104,7 +108,20 @@
   const attemptsOf = driverId => D.attempts.filter(a => a.driver_id === driverId).sort((a, b) => a.n - b.n);
   const currentAttempt = driverId => { const l = attemptsOf(driverId); return l[l.length - 1]; };
   const appOfAtt = a => D.app[a.application_id];
-  const intakeLabel = app => app.intake === 'form' ? 'FleetGuards form' : app.meta_lead_id ? 'Meta form · manual' : 'Manual';
+  /* Which account entered a manual lead: recruiter name, else the admin's CRM name, else "Admin". */
+  const addedBy = app => !app || app.intake === 'form' || !app.created_by ? null : D.teamName[app.created_by] || D.staffName[app.created_by] || 'Admin';
+  const intakeLabel = app => {
+    if (app.intake === 'form') return 'FleetGuards form';
+    const by = addedBy(app);
+    return app.meta_lead_id ? (by ? 'Meta form · added by ' + by : 'Meta form · manual') : (by ? 'Added by ' + by : 'Manual');
+  };
+  const PERSON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>';
+  /* "Added by Carl" tag for manual leads; website leads say where they came from. */
+  function byChip(app) {
+    const by = addedBy(app);
+    if (!by) return h(intakeLabel(app));
+    return '<span class="crm-by" title="Entered by hand from ' + h(by) + '’s account">' + PERSON + (app.meta_lead_id ? 'Meta form · ' : '') + 'Added by <b>' + h(by) + '</b></span>';
+  }
   const inScope = ownerId => S.scope === 'team' || ownerId == null || D.teamName[ownerId] === myName();
   const myName = () => (typeof CRM_ACCESS !== 'undefined' && CRM_ACCESS.name) || null;
   const testTag = rec => rec && rec.is_test ? ' <span class="crm-pill is-gray crm-test">TEST</span>' : '';
@@ -296,6 +313,7 @@
           return '<a class="crm-card' + (late ? ' is-late' : '') + (a.owner_id ? '' : ' is-unclaimed') + '" href="' + profileHref(d.id) + '" data-crm-driver="' + h(d.id) + '" data-from="pipeline" draggable="true" data-att="' + h(a.id) + '">'
             + '<span class="crm-card-name">' + h(d.full_name) + testTag(d) + (a.owner_id ? '' : '<span class="crm-newtag">NEW</span>') + '</span>'
             + '<span class="crm-card-ms">' + h(a.n > 1 && a.milestone === 'app_received' ? 'Returning driver · attempt #' + a.n : msLabel(a.milestone)) + '</span>'
+            + (addedBy(app) ? '<span class="crm-card-by">' + PERSON + 'Added by ' + h(addedBy(app)) + '</span>' : '')
             + '<span class="crm-card-meta">' + h(app.source) + ' / ' + h(ownerName(a.owner_id)) + ' · ' + fmtAge(Date.now() - T(a.milestone_at)) + ' in step</span>'
             + '<span class="crm-card-next">' + (late ? '⚠ ' : '') + h(nextAction(a)) + '</span></a>';
         }).join('') + (cards.length ? '' : '<p class="crm-col-empty">No drivers here</p>') + '</section>';
@@ -318,7 +336,7 @@
     let rows = list.map(x => {
       const s = attStatus(x.a), st = pill(s[0], s[1]);
       const rev = x.d.review_with && D.drv[x.d.review_with] ? ' · <span class="crm-warn">same phone as ' + h(D.drv[x.d.review_with].full_name) + '</span>' : '';
-      return '<tr data-crm-driver="' + h(x.d.id) + '" data-from="drivers" tabindex="0"><td>' + whoCell(x.d, h(fmtPhone(x.d.phone)) + rev) + '</td><td>' + h(x.app.source) + '</td><td>' + h(intakeLabel(x.app)) + '</td><td>' + st + '</td><td>' + h(ownerName(x.a.owner_id)) + '</td><td>' + h(x.app.ref) + '</td><td>' + h(fmtDate(x.app.received_at)) + '</td></tr>';
+      return '<tr data-crm-driver="' + h(x.d.id) + '" data-from="drivers" tabindex="0"><td>' + whoCell(x.d, h(fmtPhone(x.d.phone)) + rev) + '</td><td>' + h(x.app.source) + '</td><td>' + byChip(x.app) + '</td><td>' + st + '</td><td>' + h(ownerName(x.a.owner_id)) + '</td><td>' + h(x.app.ref) + '</td><td>' + h(fmtDate(x.app.received_at)) + '</td></tr>';
     }).join('');
     if (!rows) rows = '<tr><td colspan="7" class="crm-empty">' + (D.drivers.length ? 'No drivers match.' : 'No drivers yet. Use “Add lead”, or wait for a website application.') + '</td></tr>';
     o += '<section class="v2-table-card"><div class="v2-table-wrap"><table class="v2-table crm-table"><thead><tr><th>Driver</th><th>Original source</th><th>Intake</th><th>Status or milestone</th><th>Owner</th><th>Application</th><th>Applied</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
@@ -343,7 +361,7 @@
     o += head(h(d.full_name) + testTag(d), sub, actions);
     if (d.phone_bad) o += '<div class="crm-banner is-bad"><b>Wrong number:</b> ' + h(fmtPhone(d.phone)) + ' — calls and texts are blocked. <button class="crm-link" type="button" data-crm-act="fix-phone" data-id="' + h(d.id) + '">Correct the number</button></div>';
     if (d.review_with && D.drv[d.review_with]) o += '<div class="crm-banner is-warn"><b>Needs review:</b> same phone as <a href="' + profileHref(d.review_with) + '" data-crm-driver="' + h(d.review_with) + '" data-from="drivers">' + h(D.drv[d.review_with].full_name) + '</a>. Not merged automatically.</div>';
-    o += '<div class="crm-band"><div class="crm-band-item"><span>' + (open ? 'Current milestone' : 'Status') + '</span><b>' + h(open ? msLabel(a.milestone) : st[1]) + '</b></div><div class="crm-band-item"><span>' + (open ? 'Assigned to' : 'Owner when it ended') + '</span><b>' + h(ownerName(open ? a.owner_id : a.exit_owner_id)) + '</b></div><div class="crm-band-item"><span>Original source</span><b>' + h(app.source) + '</b></div><div class="crm-band-item"><span>Intake method</span><b>' + h(intakeLabel(app)) + '</b></div><div class="crm-band-item"><span>Attempt</span><b>#' + a.n + ' · ' + h(app.ref) + '</b></div></div>';
+    o += '<div class="crm-band"><div class="crm-band-item"><span>' + (open ? 'Current milestone' : 'Status') + '</span><b>' + h(open ? msLabel(a.milestone) : st[1]) + '</b></div><div class="crm-band-item"><span>' + (open ? 'Assigned to' : 'Owner when it ended') + '</span><b>' + h(ownerName(open ? a.owner_id : a.exit_owner_id)) + '</b></div><div class="crm-band-item"><span>Original source</span><b>' + h(app.source) + '</b></div>' + (addedBy(app) ? '<div class="crm-band-item"><span>Added by</span><b>' + h(addedBy(app)) + '<small class="crm-band-sub">' + (app.meta_lead_id ? 'Meta form, entered by hand' : 'Entered by hand') + ' · ' + h(fmtDate(app.received_at)) + '</small></b></div>' : '<div class="crm-band-item"><span>Intake method</span><b>' + h(intakeLabel(app)) + '</b></div>') + '<div class="crm-band-item"><span>Attempt</span><b>#' + a.n + ' · ' + h(app.ref) + '</b></div></div>';
 
     const reached = {}; (p ? p.ms : []).filter(x => x.attempt_id === a.id).forEach(x => { reached[x.milestone] = x; });
     const tl = MS_ORDER.map(m => {
@@ -776,7 +794,7 @@
     openModal({
       title: 'Add lead',
       body: '<p class="crm-note">For leads that did not use the FleetGuards form: Indeed, Craigslist, phone calls, referrals, Facebook Instant Forms. Website applications arrive by themselves.</p>'
-        + '<div class="crm-row2">' + field('Full name', '<input class="v2-input" name="name" required maxlength="120" autocomplete="off"/>') + field('Phone', '<input class="v2-input" name="phone" required maxlength="20" inputmode="tel" autocomplete="off"/>') + '</div>'
+        + '<div class="crm-row2">' + field('Full name', '<input class="v2-input" name="name" required maxlength="120" autocomplete="off"/>') + field('Cell', '<input class="v2-input" name="phone" required maxlength="20" inputmode="tel" autocomplete="off"/>') + '</div>'
         + '<div class="crm-row2">' + field('Original source', '<select class="v2-select" name="source">' + SOURCES.map(s => '<option>' + s + '</option>').join('') + '</select>')
         + field('Owner', '<select class="v2-select" name="owner">' + names.map(n => '<option' + (n === me ? ' selected' : '') + '>' + h(n) + '</option>').join('') + '</select>') + '</div>'
         + '<div data-show="meta">' + field('Meta lead ID (from the Instant Form)', '<input class="v2-input" name="metaLeadId" maxlength="40"/>', 'Kept so the pre-screen signal can be matched later.') + '</div>'
@@ -785,7 +803,7 @@
         + field('Note (optional)', '<input class="v2-input" name="note" maxlength="200"/>'),
       ok: 'Add lead',
       onChange: f => { f.querySelector('[data-show=meta]').hidden = f.source.value !== 'Meta'; },
-      validate: v => (!v.name.trim() ? 'Enter the driver’s name.' : String(v.phone).replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '').length !== 10 ? 'Enter a 10-digit US phone number.' : null),
+      validate: v => (!v.name.trim() ? 'Enter the driver’s name.' : String(v.phone).replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '').length !== 10 ? 'Enter a 10-digit US cell number.' : null),
       onOk: async v => {
         const r = await call('crm_add_manual_lead', { p_name: v.name.trim(), p_phone: v.phone.trim(), p_source: v.source, p_owner_name: v.owner || null, p_meta_lead_id: (v.source === 'Meta' && v.metaLeadId) ? v.metaLeadId.trim() : null, p_sms_consent: !!v.smsConsent, p_note: v.note || null });
         if (r.error) return r;
@@ -1125,7 +1143,7 @@
       + '<button class="crm-x" type="button" data-crm-act="pop-later" aria-label="Close, remind me in 30 minutes">×</button></div>'
       + '<h2 class="crm-pop-title">' + plural(n, 'lead') + ' waiting for an owner</h2>'
       + '<p class="crm-pop-sub">First to claim owns the lead. The other recruiter sees this too.</p>'
-      + list.slice(0, 5).map(x => '<div class="crm-pop-row"><div class="crm-pop-who"><b>' + h(x.name) + '</b><small>' + h(x.source) + ' ' + waitChip(x.received_at) + '</small></div>'
+      + list.slice(0, 5).map(x => '<div class="crm-pop-row"><div class="crm-pop-who"><b>' + h(x.name) + '</b><small>' + h(x.source) + (x.added_by ? ' · added by ' + h(x.added_by) : '') + ' ' + waitChip(x.received_at) + '</small></div>'
         + '<button class="crm-claim-btn" type="button" data-crm-act="pop-claim" data-id="' + h(x.attempt_id) + '" data-driver="' + h(x.driver_id) + '">Claim</button></div>').join('')
       + (n > 5 ? '<p class="crm-pop-sub">and ' + (n - 5) + ' more in Free leads</p>' : '')
       + '<div class="crm-pop-foot"><button class="v2-btn-ghost" type="button" data-crm-act="pop-later">Later</button><button class="v2-btn-primary" type="button" data-crm-act="pop-show">Show me</button></div></div>';

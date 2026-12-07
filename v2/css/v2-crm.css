@@ -449,3 +449,14 @@ html.light {
 @media (prefers-reduced-motion: reduce) {
   .crm-newlead, .crm-pop-dot { animation: none; }
 }
+
+/* ── Who added a manual lead ── */
+.crm-by {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px 2px 7px; border-radius: var(--v2-r-pill);
+  background: var(--v2-blue-soft); color: var(--v2-blue-hi); border: 1px solid var(--v2-blue-ring);
+  font-size: var(--v2-fs-xs); white-space: nowrap;
+}
+.crm-by b { font-weight: var(--v2-fw-semibold); }
+.crm-by svg, .crm-card-by svg { flex: none; }
+.crm-card-by { display: inline-flex; align-items: center; gap: 5px; font-size: var(--v2-fs-xs); color: var(--v2-blue-hi); font-weight: var(--v2-fw-semibold); }
+.crm-band-item b .crm-band-sub { display: block; margin-top: 2px; font-size: var(--v2-fs-xs); font-weight: 400; color: var(--v2-ink-3); }
