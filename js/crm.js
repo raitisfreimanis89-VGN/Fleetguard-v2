@@ -127,6 +127,31 @@
     dt_cleared:   ['orientation', 'Schedule orientation at the yard', false, true],
   };
   const freeList = () => D.attempts.filter(a => a.is_free && a.status === 'inactive' && !a.claimed_by).sort((a, b) => T(a.free_at) - T(b.free_at));
+  /* New leads nobody owns yet ("Nobody — first to claim"), newest first. */
+  const unclaimedList = () => D.attempts.filter(a => a.status === 'open' && !a.owner_id).sort((a, b) => T(appOfAtt(b).received_at) - T(appOfAtt(a).received_at));
+  const CLOCK = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+  const BELL = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10 21h4"/></svg>';
+  function fmtWait(ms) {
+    const m = Math.floor(ms / 60e3); if (m < 1) return 'just now'; if (m < 60) return m + ' min';
+    const hr = Math.floor(m / 60); if (hr < 24) return plural(hr, 'hour'); return plural(Math.floor(hr / 24), 'day');
+  }
+  /* Waiting time: neutral under 15 min, amber up to 1 hour, red after. */
+  function waitChip(t) {
+    const ms = Date.now() - T(t), cls = ms >= HOUR ? 'is-late' : ms >= 15 * 60e3 ? 'is-warn' : 'is-fresh';
+    return '<span class="crm-wait ' + cls + '" title="Waiting since ' + h(fmtDT(t)) + '">' + CLOCK + h(fmtWait(ms)) + '</span>';
+  }
+  function newLeadRow(a, from) {
+    const d = D.drv[a.driver_id], app = appOfAtt(a);
+    return '<div class="crm-newlead"><span class="crm-av" aria-hidden="true">' + h(initials(d.full_name)) + '</span>'
+      + '<a class="crm-newlead-main" href="' + profileHref(d.id) + '" data-crm-driver="' + h(d.id) + '" data-from="' + h(from) + '"><b>' + h(d.full_name) + testTag(d) + '<span class="crm-newtag">NEW</span></b>'
+      + '<small>' + h(app.source) + ' · ' + h(intakeLabel(app)) + '</small></a>'
+      + waitChip(app.received_at) + '<button class="crm-claim-btn" type="button" data-crm-act="claim" data-id="' + h(a.id) + '">Claim</button></div>';
+  }
+  function newLeadsAlert() {
+    const u = unclaimedList(); if (!u.length) return '';
+    return '<div class="crm-alert" role="status">' + BELL + '<span><b>' + plural(u.length, 'new lead') + '</b> waiting for an owner. First to claim owns the lead.</span>'
+      + '<button class="v2-btn-ghost" type="button" data-crm-act="show-new">Show me</button></div>';
+  }
   /* One status for an attempt, used by the directory, profile and free queue. */
   function attStatus(a) {
     if (a.status === 'open') return ['blue', a.n > 1 && a.milestone === 'app_received' ? 'Returning · needs a call' : msShort(a.milestone)];
@@ -212,18 +237,21 @@
     const due = D.tasks.filter(t => T(t.due_at) < endToday && inScope(t.owner_id)).sort((a, b) => T(a.due_at) - T(b.due_at));
     const late = due.filter(t => T(t.due_at) < now).length;
     const kinds = { docs: 0, callback: 0, test_result: 0 }; due.forEach(t => { kinds[t.kind] = (kinds[t.kind] || 0) + 1; });
-    const fresh = D.attempts.filter(a => a.status === 'open' && a.milestone === 'app_received' && inScope(a.owner_id)).sort((a, b) => T(a.milestone_at) - T(b.milestone_at));
+    // New applications: leads nobody owns yet on top, then everyone else; newest first in each.
+    const fresh = D.attempts.filter(a => a.status === 'open' && a.milestone === 'app_received' && inScope(a.owner_id))
+      .sort((a, b) => (!a.owner_id === !b.owner_id ? 0 : a.owner_id ? 1 : -1) || T(appOfAtt(b).received_at) - T(appOfAtt(a).received_at));
+    const unclaimed = unclaimedList(), freeN = freeList().length + unclaimed.length;
     const ws = dayStart(now), we = addDays(ws, 7, 0, 0);
     const yard = D.attempts.filter(a => a.status === 'open' && a.milestone === 'orientation' && a.appt_at && T(a.appt_at) >= ws && T(a.appt_at) < we && inScope(a.owner_id));
     const mine = myName();
     let o = head('Recruiter desk', h(fmtDay(now)) + ' · Chicago time',
       seg('scope', [['team', 'Team work'], ['mine', mine ? 'My work (' + mine + ')' : 'My work']], S.scope)
       + '<button class="v2-btn-primary" type="button" data-crm-act="add-lead">' + IC.plus + 'Add lead</button>');
-    o += testBanner();
+    o += testBanner() + newLeadsAlert();
     o += '<div class="crm-tiles">'
       + tile(late ? 'v2-accent-amber' : 'v2-accent-green', due.length, 'Follow-ups due today', [kinds.docs && plural(kinds.docs, 'document'), kinds.callback && plural(kinds.callback, 'callback'), kinds.test_result && plural(kinds.test_result, 'test result')].filter(Boolean).join(' · ') || 'All clear', true)
       + tile('v2-accent-cyan', fresh.length, 'New applications', 'Waiting for a first call')
-      + tile('v2-accent-green', freeList().length, 'Free leads', 'Either recruiter can claim')
+      + tile(unclaimed.length ? 'v2-accent-amber' : 'v2-accent-green', freeN, 'Free leads', unclaimed.length ? plural(unclaimed.length, 'new lead') + ' · ' + freeList().length + ' returning' : 'Either recruiter can claim')
       + tile('v2-accent-blue', yard.length, 'Yard orientations', 'Next 7 days')
       + '</div>';
     let rows = due.map(t => {
@@ -234,16 +262,16 @@
     if (!rows) rows = '<tr><td colspan="5" class="crm-empty">Nothing due today' + (S.scope === 'mine' && mine ? ' for ' + h(mine) : '') + '.</td></tr>';
     const follow = '<section class="v2-table-card"><div class="crm-block-head"><h2>Today’s follow-ups</h2><span class="crm-note">Overdue first, then by due time · ' + (S.scope === 'team' ? 'whole team' : h(mine || 'mine')) + '</span></div>'
       + '<div class="v2-table-wrap"><table class="v2-table crm-table"><thead><tr><th>Driver</th><th>Next action</th><th>Due</th><th>Owner</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
-    const na = fresh.map(a => { const d = D.drv[a.driver_id], app = appOfAtt(a); return '<a class="crm-mini" href="' + profileHref(d.id) + '" data-crm-driver="' + h(d.id) + '" data-from="desk">' + whoCell(d, h(app.source) + ' · ' + h(intakeLabel(app)) + ' · ' + fmtAge(Date.now() - T(app.received_at)) + ' ago') + '<span class="crm-mini-r">' + h(ownerName(a.owner_id)) + '</span></a>'; }).join('') || '<p class="crm-note">No one is waiting for a first call.</p>';
+    const na = fresh.map(a => { if (!a.owner_id) return newLeadRow(a, 'desk'); const d = D.drv[a.driver_id], app = appOfAtt(a); return '<a class="crm-mini" href="' + profileHref(d.id) + '" data-crm-driver="' + h(d.id) + '" data-from="desk">' + whoCell(d, h(app.source) + ' · ' + h(intakeLabel(app)) + ' · ' + fmtAge(Date.now() - T(app.received_at)) + ' ago') + '<span class="crm-mini-r">' + h(ownerName(a.owner_id)) + '</span></a>'; }).join('') || '<p class="crm-note">No one is waiting for a first call.</p>';
     const yd = yard.map(a => { const d = D.drv[a.driver_id]; return '<a class="crm-mini" href="' + profileHref(d.id) + '" data-crm-driver="' + h(d.id) + '" data-from="desk">' + whoCell(d, 'Orientation at the yard') + '<span class="crm-mini-r">' + h(fmtDT(a.appt_at)) + '</span></a>'; }).join('') || '<p class="crm-note">No yard appointments in the next 7 days.</p>';
     const im = D.settings.intake_mode;
     const intake = '<div class="crm-kv"><span>FleetGuards landing page</span>' + (im === 'all' ? pill('green', 'Automatic') : im === 'test_only' ? pill('amber', 'Test leads only') : pill('gray', 'Off')) + '</div>'
       + '<div class="crm-kv"><span>Indeed, Craigslist, phone, referrals, Meta Instant Forms</span>' + pill('gray', 'Add lead') + '</div>';
-    o += '<div class="crm-grid-2"><div class="crm-stack">' + follow + panel('v2-accent-cyan', 'New applications', fresh.length, na) + '</div>'
-      + '<div class="crm-stack">' + panel('v2-accent-green', 'Free to claim', freeList().length,
-        (freeList().slice(0, 5).map(a => { const d = D.drv[a.driver_id]; return '<div class="crm-mini">' + whoCell(d, h(a.free_why || '') + ' · ' + h(reasonLabel(a.exit_reason).toLowerCase())) + '<button class="crm-btn-soft" type="button" data-crm-act="claim" data-id="' + h(a.id) + '">Claim</button></div>'; }).join('')
-          || '<p class="crm-note">No free leads. Drivers come here when they get back in touch, or 30 days after their attempt ended.</p>')
-        + '<p class="crm-note crm-mt">First recruiter to claim owns the new attempt.</p>')
+    o += '<div class="crm-grid-2"><div class="crm-stack">' + follow + '<div id="crm-new-apps">' + panel('v2-accent-cyan', 'New applications', fresh.length, na) + '</div></div>'
+      + '<div class="crm-stack">' + panel(unclaimed.length ? 'v2-accent-amber' : 'v2-accent-green', 'Free to claim', freeN,
+        unclaimed.map(a => newLeadRow(a, 'desk')).join('') + (freeList().slice(0, 5).map(a => { const d = D.drv[a.driver_id]; return '<div class="crm-mini">' + whoCell(d, h(a.free_why || '') + ' · ' + h(reasonLabel(a.exit_reason).toLowerCase())) + '<button class="crm-btn-soft" type="button" data-crm-act="claim" data-id="' + h(a.id) + '">Claim</button></div>'; }).join('')
+          || (unclaimed.length ? '' : '<p class="crm-note">No free leads. New leads nobody owns yet show here, and drivers whose attempt ended once they get back in touch or after 30 days.</p>'))
+        + '<p class="crm-note crm-mt">First recruiter to claim owns the lead.</p>')
       + panel('v2-accent-blue', 'Yard appointments · next 7 days', yard.length, yd)
       + panel('v2-accent-amber', 'Lead intake', null, intake) + '</div></div>';
     return o;
@@ -265,8 +293,8 @@
         + '<p class="crm-col-ms">' + st.ms.map(msShort).map(h).join(' → ') + '</p>'
         + cards.map(a => {
           const d = D.drv[a.driver_id], app = appOfAtt(a), late = D.tasks.some(t => t.attempt_id === a.id && T(t.due_at) < Date.now());
-          return '<a class="crm-card' + (late ? ' is-late' : '') + '" href="' + profileHref(d.id) + '" data-crm-driver="' + h(d.id) + '" data-from="pipeline" draggable="true" data-att="' + h(a.id) + '">'
-            + '<span class="crm-card-name">' + h(d.full_name) + testTag(d) + '</span>'
+          return '<a class="crm-card' + (late ? ' is-late' : '') + (a.owner_id ? '' : ' is-unclaimed') + '" href="' + profileHref(d.id) + '" data-crm-driver="' + h(d.id) + '" data-from="pipeline" draggable="true" data-att="' + h(a.id) + '">'
+            + '<span class="crm-card-name">' + h(d.full_name) + testTag(d) + (a.owner_id ? '' : '<span class="crm-newtag">NEW</span>') + '</span>'
             + '<span class="crm-card-ms">' + h(a.n > 1 && a.milestone === 'app_received' ? 'Returning driver · attempt #' + a.n : msLabel(a.milestone)) + '</span>'
             + '<span class="crm-card-meta">' + h(app.source) + ' / ' + h(ownerName(a.owner_id)) + ' · ' + fmtAge(Date.now() - T(a.milestone_at)) + ' in step</span>'
             + '<span class="crm-card-next">' + (late ? '⚠ ' : '') + h(nextAction(a)) + '</span></a>';
@@ -305,7 +333,9 @@
     const sub = [d.state, d.years_experience != null ? d.years_experience + ' years of driving experience' : 'Experience not recorded',
       d.otr_interest === 'yes' ? 'OTR lease interest confirmed' : d.otr_interest ? 'OTR lease interest: ' + d.otr_interest : 'OTR interest not recorded'].filter(Boolean).map(h).join(' · ');
     const st = attStatus(a), canClaim = a.status === 'inactive' && a.is_free && !a.claimed_by, canReply = a.status === 'inactive' && !a.is_free && !a.claimed_by;
-    const actions = open
+    const actions = open && !a.owner_id
+      ? '<button class="crm-claim-btn" type="button" data-crm-act="claim" data-id="' + h(a.id) + '">Claim this lead</button><button class="v2-btn-primary" type="button" data-crm-act="call" data-id="' + h(a.id) + '">' + IC.phone + 'Log call</button>'
+      : open
       ? '<button class="v2-btn-ghost" type="button" data-crm-act="transfer" data-id="' + h(a.id) + '">' + IC.swap + 'Transfer</button><button class="v2-btn-primary" type="button" data-crm-act="call" data-id="' + h(a.id) + '">' + IC.phone + 'Log call</button>'
       : canClaim ? '<button class="v2-btn-primary" type="button" data-crm-act="claim" data-id="' + h(a.id) + '">' + IC.claim + 'Claim lead</button>'
       : canReply ? '<button class="v2-btn-ghost" type="button" data-crm-act="reply" data-id="' + h(a.id) + '">Driver got back in touch</button>' : '';
@@ -397,9 +427,12 @@
 
   /* ════════════════════════ FREE LEADS ════════════════════════ */
   function freeLeads() {
-    const list = freeList();
-    let o = head('Free leads', 'Drivers whose attempt ended and who are ready again: they got back in touch, or ' + h(D.settings.return_days || 30) + ' days passed. Carl or Ray can claim.');
+    const list = freeList(), unclaimed = unclaimedList();
+    let o = head('Free leads', 'New leads nobody owns yet, and drivers whose attempt ended who are ready again (they got back in touch, or ' + h(D.settings.return_days || 30) + ' days passed). Carl or Ray can claim.');
     o += testBanner();
+    o += '<section class="v2-table-card crm-newsec' + (unclaimed.length ? ' has-new' : '') + '"><div class="crm-block-head"><h2>New, waiting for an owner</h2><span class="crm-note">' + plural(unclaimed.length, 'lead') + ' · newest first</span></div>'
+      + '<div class="crm-newlist">' + (unclaimed.map(a => newLeadRow(a, 'free')).join('') || '<p class="crm-note">Every new lead has an owner.</p>') + '</div>'
+      + '<div class="crm-foot"><b>First to claim owns the lead.</b> If Carl and Ray click at the same moment, one wins and the other is told who did. The lead keeps its source and history.</div></section>';
     let rows = list.map(a => {
       const d = D.drv[a.driver_id], app = appOfAtt(a);
       return '<tr><td><a class="crm-a" href="' + profileHref(d.id) + '" data-crm-driver="' + h(d.id) + '" data-from="free">' + whoCell(d, h(app.source) + ' · ' + h(app.ref)) + '</a></td>'
@@ -408,7 +441,7 @@
         + '<td><span class="crm-mlabel">Prior owner: </span>' + h(ownerName(a.exit_owner_id)) + '</td>'
         + '<td class="crm-actions-cell"><button class="crm-btn-soft" type="button" data-crm-act="claim" data-id="' + h(a.id) + '">' + IC.claim + 'Claim lead</button></td></tr>';
     }).join('') || '<tr><td colspan="5" class="crm-empty">No free leads right now. Use “Driver got back in touch” on an inactive driver’s profile to release one early.</td></tr>';
-    o += '<section class="v2-table-card"><div class="crm-block-head"><h2>Ready to claim</h2><span class="crm-note">' + plural(list.length, 'driver') + '</span></div>'
+    o += '<section class="v2-table-card crm-mt2"><div class="crm-block-head"><h2>Returning drivers</h2><span class="crm-note">' + plural(list.length, 'driver') + '</span></div>'
       + '<div class="v2-table-wrap"><table class="v2-table crm-table"><thead><tr><th>Driver</th><th>Why available</th><th>Previous outcome</th><th>Prior owner</th><th>Action</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
       + '<div class="crm-foot"><b>Claiming starts a new recruiting attempt.</b> The original source, the earlier attempt and its history stay on the profile. If Carl and Ray click at the same moment, one wins and the other is told who did.</div></section>';
     return o;
@@ -680,6 +713,7 @@
   }
   function openModal(o) {
     modal = o;
+    const p = popEl(); if (p) p.classList.add('is-corner');   // a form is open: the new-lead pop-up waits in the corner
     root().innerHTML = '<div class="modal-overlay crm-overlay" data-crm-act="modal-bg"><div class="modal crm-modal" role="dialog" aria-modal="true" aria-labelledby="crm-mt"><div class="modal-header"><span id="crm-mt">' + o.title + '</span><button class="crm-x" type="button" data-crm-act="modal-close" aria-label="Close">×</button></div><form id="crm-mform" novalidate><div class="modal-body">' + o.body + '<p class="crm-modal-err" id="crm-merr" role="alert"></p></div><div class="modal-footer"><button class="v2-btn-ghost" type="button" data-crm-act="modal-close">' + (o.ok ? 'Cancel' : 'Close') + '</button>' + (o.ok ? '<button class="v2-btn-primary" type="submit">' + o.ok + '</button>' : '') + '</div></form></div></div>';
     const f = document.getElementById('crm-mform');
     f.addEventListener('submit', e => { e.preventDefault(); submit(); });
@@ -866,7 +900,8 @@
   }
   async function claimFlow(attId) {
     const a = D.attempts.find(x => x.id === attId);
-    const finish = async r => { if (r.error) { toast(r.error, true); await refresh(); return; } toast(r.msg); await refresh(); openDriver(a.driver_id, S.from === 'free' ? 'free' : 'drivers'); };
+    const from = currentPage === 'crm-free' ? 'free' : currentPage === 'crm-desk' ? 'desk' : currentPage === 'crm-driver' ? S.from : 'drivers';
+    const finish = async r => { alertsPoll(); if (r.error) { toast(r.error, true); await refresh(); return; } toast(r.msg); await refresh(); openDriver(a.driver_id, from); };
     if (myName()) return finish(await call('crm_claim', { p_attempt: attId, p_owner_name: null }));
     // Admin (not a recruiter): choose who takes the driver.
     const names = D.team.filter(t => t.active).map(t => t.display_name).sort();
@@ -972,6 +1007,16 @@
     'out-filter': el => { S.outFilter = el.dataset.v; draw(); },
     'meta-send': async el => { el.disabled = true; const r = await call('crm_meta_send_test', { p_event: el.dataset.id, p_simulate_failure: !!el.dataset.fail }); toast(r.error || r.msg, !!r.error); M.list = null; draw(); },
     'meta-payload': el => payloadModal(el.dataset.id),
+    'show-new': () => { const el = document.getElementById('crm-new-apps'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
+    'pop-later': () => { popSnooze(); popClose(); },
+    'pop-show': () => { popSnooze(); popClose(); navigate('crm-free'); },
+    'pop-claim': async el => {
+      el.disabled = true;
+      const r = await call('crm_claim', { p_attempt: el.dataset.id, p_owner_name: null });
+      toast(r.error || r.msg, !!r.error);
+      await alertsPoll();
+      if (!r.error) { popClose(); openDriver(el.dataset.driver, 'free'); }
+    },
     'modal-close': () => closeModal(),
     'modal-bg': (el, e) => { if (e.target === el) closeModal(); },
   };
@@ -986,6 +1031,7 @@
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && modal) { closeModal(); return; }
+    if (e.key === 'Escape' && popEl()) { popSnooze(); popClose(); return; }
     if (e.key === 'Enter' && e.target.matches && e.target.matches('tr[data-crm-driver]')) openDriver(e.target.dataset.crmDriver, e.target.dataset.from);
   });
   document.addEventListener('input', e => {
@@ -1018,5 +1064,78 @@
       + '<button class="v2-btn-primary crm-mt" type="button" data-crm-driver="' + h(d.id) + '" data-from="pipeline">Open ' + h(d.full_name) + '</button>');
   });
 
-  window.CRM = { render, syncNav, hashFor, applyHash, applyStartHash, title, openDriver, refresh, _state: S };
+  /* ════════════════════════ NEW-LEAD ALERTS ════════════════════════ */
+  // Once a minute, while signed in, ask the database which new leads nobody owns
+  // yet (crm_unclaimed). Everyone who can open the CRM gets a count on the CRM
+  // menu item and in the browser tab title. Carl and Ray (team members who are not
+  // admins) also get a pop-up on whatever page they are on: once per new lead, and
+  // again 30 minutes after "Later" while a lead is still unclaimed.
+  const AL = { timer: null, list: [], sig: null, baseTitle: null, busy: false };
+  const alKey = k => 'crm_alert_' + k + '_' + ((typeof currentUser !== 'undefined' && currentUser && currentUser.id) || 'me');
+  const typing = () => { const el = document.activeElement; return !!el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName); };
+  async function alertsPoll() {
+    if (AL.busy || typeof canSeeCrm !== 'function' || !canSeeCrm()) return;
+    AL.busy = true;
+    try {
+      const { data, error } = await sb.rpc('crm_unclaimed');
+      if (error) return;
+      AL.list = Array.isArray(data) ? data : [];
+      const sig = AL.list.map(x => x.attempt_id).join(','), changed = AL.sig !== null && sig !== AL.sig;
+      AL.sig = sig;
+      if (changed && D) D.at = 0;   // the next CRM page opened fetches fresh data instead of a copy up to 30 s old
+      alertsChrome();
+      // Keep the lists current without a reload: fetch again when the new leads
+      // changed, otherwise just redraw so the waiting timers move on.
+      if (D && _c && !modal && !typing() && ['crm-desk', 'crm-free', 'crm-pipeline'].includes(currentPage)) {
+        if (changed) await refresh(); else draw();
+      }
+      popMaybe();
+    } catch (e) { /* offline for a moment: try again next minute */ } finally { AL.busy = false; }
+  }
+  function alertsChrome() {
+    const n = AL.list.length, nav = document.getElementById('nav-crm');
+    if (nav) {
+      let b = nav.querySelector('.crm-nav-badge');
+      if (n && !b) { b = document.createElement('span'); b.className = 'crm-nav-badge'; nav.appendChild(b); }
+      if (b) { if (n) { b.textContent = n; b.title = plural(n, 'new lead') + ' waiting for an owner'; } else b.remove(); }
+    }
+    if (AL.baseTitle === null) AL.baseTitle = document.title.replace(/^\(\d+\) /, '');
+    document.title = (n ? '(' + n + ') ' : '') + AL.baseTitle;
+  }
+  const popEl = () => document.getElementById('crm-pop');
+  function popClose() { const el = popEl(); if (el) el.remove(); }
+  function popSnooze() { try { localStorage.setItem(alKey('until'), String(Date.now() + 30 * 60e3)); } catch (e) { } }
+  function popMaybe() {
+    if (!(typeof isRecruiter === 'function' && isRecruiter()) || !AL.list.length) { popClose(); return; }
+    if (popEl()) { popRender(); return; }
+    let seen = [], until = 0;
+    try { seen = JSON.parse(localStorage.getItem(alKey('seen')) || '[]'); until = +localStorage.getItem(alKey('until')) || 0; } catch (e) { }
+    if (AL.list.some(x => !seen.includes(x.attempt_id)) || Date.now() >= until) popRender();
+  }
+  function popRender() {
+    const list = AL.list, n = list.length;
+    try { localStorage.setItem(alKey('seen'), JSON.stringify(list.map(x => x.attempt_id))); } catch (e) { }
+    popSnooze();
+    let el = popEl();
+    if (!el) { el = document.createElement('div'); el.id = 'crm-pop'; document.body.appendChild(el); }
+    const corner = !!modal || Array.from(document.querySelectorAll('.modal-overlay')).some(m => m.offsetParent !== null);
+    el.className = 'crm-pop-bg' + (corner ? ' is-corner' : '');
+    el.innerHTML = '<div class="crm-pop" role="' + (corner ? 'status' : 'dialog') + '" aria-label="New driver leads"' + (corner ? '' : ' aria-modal="true"') + '>'
+      + '<div class="crm-pop-top"><span class="crm-pop-dot" aria-hidden="true"></span><span class="crm-pop-kicker">' + (n === 1 ? 'New driver lead' : 'New driver leads') + '</span>'
+      + '<button class="crm-x" type="button" data-crm-act="pop-later" aria-label="Close, remind me in 30 minutes">×</button></div>'
+      + '<h2 class="crm-pop-title">' + plural(n, 'lead') + ' waiting for an owner</h2>'
+      + '<p class="crm-pop-sub">First to claim owns the lead. The other recruiter sees this too.</p>'
+      + list.slice(0, 5).map(x => '<div class="crm-pop-row"><div class="crm-pop-who"><b>' + h(x.name) + '</b><small>' + h(x.source) + ' ' + waitChip(x.received_at) + '</small></div>'
+        + '<button class="crm-claim-btn" type="button" data-crm-act="pop-claim" data-id="' + h(x.attempt_id) + '" data-driver="' + h(x.driver_id) + '">Claim</button></div>').join('')
+      + (n > 5 ? '<p class="crm-pop-sub">and ' + (n - 5) + ' more in Free leads</p>' : '')
+      + '<div class="crm-pop-foot"><button class="v2-btn-ghost" type="button" data-crm-act="pop-later">Later</button><button class="v2-btn-primary" type="button" data-crm-act="pop-show">Show me</button></div></div>';
+  }
+  function startAlerts() {
+    if (AL.timer || typeof canSeeCrm !== 'function' || !canSeeCrm()) return;
+    alertsPoll();
+    AL.timer = setInterval(alertsPoll, 60e3);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) alertsPoll(); });
+  }
+
+  window.CRM = { render, syncNav, hashFor, applyHash, applyStartHash, title, openDriver, refresh, startAlerts, checkNewLeads: alertsPoll, _state: S };
 })();

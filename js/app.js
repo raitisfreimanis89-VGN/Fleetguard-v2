@@ -50,6 +50,7 @@ async function setUserFromSession(session) {
   render();
   syncNavChrome();
   updateUserBar();
+  if (typeof CRM !== 'undefined') CRM.startAlerts();      // new-lead badge, tab count, recruiter pop-up
 }
 
 async function signIn() {

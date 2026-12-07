@@ -356,3 +356,96 @@ a.crm-mini:hover b { color: var(--v2-primary-hi); }
 .crm-radios-col { flex-direction: column; align-items: flex-start; margin: 4px 0 8px; }
 .crm-actions-cell .crm-btn-soft + .crm-link { margin-left: 10px; }
 .crm-root details summary { cursor: pointer; }
+
+/* ── New leads nobody owns yet ("Nobody — first to claim") ─────────────────
+   Amber card with a slow breathing glow, NEW tag, waiting-time chip and a solid
+   Claim button. Own colour set per theme so it reads on dark and on white. */
+:root {
+  --crm-new: #f0a93b; --crm-new-soft: rgba(240, 169, 59, .07); --crm-new-glow: rgba(240, 169, 59, .38);
+  --crm-new-chip: rgba(240, 169, 59, .18); --crm-new-chip-ink: #f7c77a; --crm-claim-ink: #1f1400;
+  --crm-wait-amber: #f5b451; --crm-wait-amber-bg: rgba(245, 180, 81, .12);
+  --crm-wait-red: #ff8a80; --crm-wait-red-bg: rgba(255, 138, 128, .13);
+}
+html.light {
+  --crm-new: #e8961c; --crm-new-soft: #fff7ea; --crm-new-glow: rgba(232, 150, 28, .32);
+  --crm-new-chip: #fdebc8; --crm-new-chip-ink: #7a4a04; --crm-claim-ink: #2b1700;
+  --crm-wait-amber: #9a5b00; --crm-wait-amber-bg: #fdf1dc;
+  --crm-wait-red: #b42318; --crm-wait-red-bg: #fdecea;
+}
+@keyframes crm-breathe { 0%, 100% { box-shadow: 0 0 0 0 transparent; } 50% { box-shadow: 0 0 0 4px var(--crm-new-glow); } }
+.crm-newlead {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px; margin: 4px 0 8px;
+  background: var(--crm-new-soft); border: 1.5px solid var(--crm-new); border-radius: 12px;
+  animation: crm-breathe 2.4s ease-in-out infinite;
+}
+.crm-newlead .crm-av { box-shadow: 0 0 0 2px var(--crm-new); }
+.crm-newlead-main { flex: 1; min-width: 0; text-decoration: none; color: inherit; }
+.crm-newlead-main b { display: block; color: var(--v2-ink); font-weight: var(--v2-fw-semibold, 600); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crm-newlead-main small { display: block; color: var(--v2-ink-2); font-size: var(--v2-fs-xs); }
+.crm-newlead-main:hover b { text-decoration: underline; text-underline-offset: 2px; }
+.crm-newtag {
+  display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: var(--v2-r-pill);
+  background: var(--crm-new-chip); color: var(--crm-new-chip-ink); font-size: 10px; font-weight: 600; letter-spacing: .4px; vertical-align: 2px;
+}
+.crm-wait {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: var(--v2-r-pill);
+  font-size: var(--v2-fs-xs); white-space: nowrap; background: var(--v2-surface-2); color: var(--v2-ink-2);
+}
+.crm-wait.is-warn { background: var(--crm-wait-amber-bg); color: var(--crm-wait-amber); }
+.crm-wait.is-late { background: var(--crm-wait-red-bg); color: var(--crm-wait-red); }
+.crm-claim-btn {
+  background: var(--crm-new); color: var(--crm-claim-ink); border: 0; border-radius: var(--v2-r-md);
+  padding: 7px 16px; font: inherit; font-size: var(--v2-fs-sm); font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.crm-claim-btn:hover { filter: brightness(1.08); }
+.crm-claim-btn:disabled { opacity: .6; cursor: default; }
+.crm-claim-btn:focus-visible { outline: 2px solid var(--crm-new); outline-offset: 2px; }
+.crm-alert {
+  display: flex; align-items: center; gap: 10px; padding: 11px 14px; margin-bottom: 16px;
+  background: var(--v2-surface); border: 1px solid var(--v2-line); border-left: 3px solid var(--crm-new); border-radius: 0;
+  color: var(--v2-ink); font-size: var(--v2-fs-sm);
+}
+.crm-alert svg { color: var(--crm-new); flex: none; }
+.crm-alert span { flex: 1; }
+.crm-newsec.has-new { border-color: var(--crm-new); }
+.crm-newlist { padding: 6px 14px 4px; }
+.crm-card.is-unclaimed { border: 1.5px solid var(--crm-new); background: var(--crm-new-soft); }
+.crm-nav-badge {
+  margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: var(--v2-r-pill);
+  background: var(--crm-new); color: var(--crm-claim-ink); font-size: 11px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+@media (max-width: 640px) {
+  .crm-newlead { flex-wrap: wrap; }
+  .crm-newlead-main { flex-basis: calc(100% - 52px); }
+  .crm-newlead .crm-wait { margin-left: 46px; }
+  .crm-newlead .crm-claim-btn { margin-left: auto; }
+}
+
+/* Recruiter pop-up: centred over the page, or a quiet corner card while a form is open. */
+.crm-pop-bg {
+  position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center;
+  padding: 16px; background: rgba(0, 0, 0, .5);
+}
+.crm-pop-bg.is-corner { inset: auto 16px 16px auto; padding: 0; background: none; }
+.crm-pop {
+  width: 100%; max-width: 420px; background: var(--v2-surface); color: var(--v2-ink);
+  border: 1px solid var(--v2-line-strong); border-radius: var(--v2-r-lg); padding: 18px 20px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .35);
+}
+.is-corner .crm-pop { max-width: 340px; border-color: var(--crm-new); }
+.crm-pop-top { display: flex; align-items: center; gap: 8px; }
+.crm-pop-top .crm-x { margin-left: auto; }
+.crm-pop-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--crm-new); animation: crm-dot 1.6s ease-in-out infinite; }
+@keyframes crm-dot { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+.crm-pop-kicker { color: var(--crm-wait-amber); font-size: var(--v2-fs-sm); font-weight: 600; }
+.crm-pop-title { margin: 6px 0 2px; font-size: 1.2rem; font-weight: 600; color: var(--v2-ink); }
+.crm-pop-sub { margin: 0 0 10px; color: var(--v2-ink-2); font-size: var(--v2-fs-sm); }
+.crm-pop-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--v2-line); }
+.crm-pop-who { flex: 1; min-width: 0; }
+.crm-pop-who b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crm-pop-who small { display: flex; align-items: center; gap: 6px; color: var(--v2-ink-2); font-size: var(--v2-fs-xs); margin-top: 2px; }
+.crm-pop-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+@media (prefers-reduced-motion: reduce) {
+  .crm-newlead, .crm-pop-dot { animation: none; }
+}

@@ -12,7 +12,7 @@
     disp:  { id: 'u-disp',  email: 'disp@example.test',  role: 'dispatcher' },
   };
   const ME = USERS[as] || USERS.admin;
-  const KEY = 'fake_crm_db_v5';
+  const KEY = 'fake_crm_db_v6';
   const now = () => Date.now();
   const iso = t => new Date(t).toISOString();
   const H = 3600e3, D = 24 * H;
@@ -22,7 +22,7 @@
   function seed() {
     const db = { crm_team: [{ user_id: 'u-carl', display_name: 'Carl', active: true }, { user_id: 'u-ray', display_name: 'Ray', active: true }],
       crm_drivers: [], crm_applications: [], crm_attempts: [], crm_attempt_milestones: [], crm_activities: [], crm_tasks: [],
-      crm_settings: [{ id: 1, intake_mode: 'test_only', test_mode: true, assign_mode: 'pref_ray', timezone: 'America/Chicago', doc_reminder_hour: 9,
+      crm_settings: [{ id: 1, intake_mode: 'test_only', test_mode: true, assign_mode: 'claim', timezone: 'America/Chicago', doc_reminder_hour: 9,
         test_result_hours: 48, return_days: 30, outreach_mode: 'test', outreach_cadence: [{ day: 1, ch: 'sms' }, { day: 7, ch: 'email' }, { day: 14, ch: 'sms' }, { day: 29, ch: 'sms' }],
         outreach_hour_from: 9, outreach_hour_to: 18, meta_mode: 'test', meta_share_website: false }],
       crm_outreach_messages: [], crm_consent_log: [], crm_meta_events: [],
@@ -82,6 +82,9 @@
     const ev = (a, type, t) => { const ap = db.crm_applications.find(x => x.id === a.application_id); db.crm_meta_events.push({ id: ap.ref + ':' + type, application_id: ap.id, attempt_id: a.id, event_type: type, event_time: t, delivery: 'pending', tries: 0, last_error: null, test_receipt: null }); };
     ev(jb, 'Lead', iso(now() - 3 * D)); ev(jb, 'DriverWantsToProceed', jb.wants_at);
     db.crm_attempts.filter(a => a.wants_at && a !== jb).forEach(a => ev(a, 'DriverWantsToProceed', a.wants_at));
+    // New leads nobody owns yet ("Nobody — first to claim")
+    mk('Avery Newlead', '+15550108801', 'Indeed', 'form', null, [['app_received', 58 * 60e3]]);
+    mk('Blake Newlead', '+15550108802', 'Indeed', 'form', null, [['app_received', 2 * D]]);
     return db;
   }
   let DB; try { DB = JSON.parse(localStorage.getItem(KEY)); } catch (e) { DB = null; }
@@ -301,8 +304,15 @@
       if (a.status === 'inactive' && !a.claimed_by && !a.is_free) Object.assign(a, { is_free: true, free_at: iso(now()), free_why: 'Got back in touch' });
       return { msg: 'Saved. The driver is in the free queue now.' };
     },
+    crm_unclaimed: () => DB.crm_attempts.filter(a => a.status === 'open' && !a.owner_id).map(a => { const ap = DB.crm_applications.find(x => x.id === a.application_id), d = drv(a.driver_id); return { attempt_id: a.id, driver_id: d.id, name: d.full_name, source: ap.source, intake: ap.intake, ref: ap.ref, received_at: ap.received_at, is_test: a.is_test }; }).sort((x, y) => (x.received_at < y.received_at ? 1 : -1)),
     crm_claim: p => {
       const a = att(p.p_attempt);
+      if (a && a.status === 'open') {
+        const me = DB.crm_team.find(x => x.display_name === (p.p_owner_name || ME.crm)); if (!me) throw new Error('Pick which recruiter takes this driver.');
+        if (a.owner_id) throw new Error('Already claimed by ' + ((DB.crm_team.find(x => x.user_id === a.owner_id) || {}).display_name || 'someone else') + '.');
+        a.owner_id = me.user_id; DB.crm_tasks.filter(t => t.attempt_id === a.id && t.status === 'open' && !t.owner_id).forEach(t => { t.owner_id = me.user_id; });
+        log(a, 'claim', 'Claimed by ' + me.display_name + ' (new lead, first to claim)'); return { msg: me.display_name + ' owns this new lead now.', attempt_id: a.id, new_lead: true };
+      }
       if (a.claimed_by) throw new Error('Already claimed by ' + a.claimed_by + '.');
       if (!a.is_free) throw new Error('This driver is not in the free queue.');
       const who = DB.crm_team.find(x => x.display_name === (p.p_owner_name || ME.crm)); if (!who) throw new Error('Pick which recruiter takes this driver.');
