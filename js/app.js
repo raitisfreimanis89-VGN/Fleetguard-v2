@@ -24,8 +24,19 @@ async function initAuth() {
     const { data: { session } } = await sb.auth.getSession();
     if (session) { await setUserFromSession(session); }
     else { showLoginScreen(); }
-    sb.auth.onAuthStateChange(async (event, session) => {
-      if (event === 'SIGNED_IN' && session) { await setUserFromSession(session); }
+    // supabase-js runs this callback while it holds its session lock, and waits
+    // for it. A Supabase call awaited in here needs that same lock, so it waits
+    // forever, and every later request from the tab hangs with no error until a
+    // reload. supabase-js also sends SIGNED_IN each time the tab comes back into
+    // view, so before this fix, switching browser tabs froze the page
+    // (2026-12-08: a recruiter's Add lead sent nothing).
+    // Rules: never await here. Ignore the repeat for the same person. Run the
+    // real work after the callback has returned.
+    sb.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_IN' && session) {
+        if (currentUser && currentUser.id === session.user.id) return;
+        setTimeout(() => setUserFromSession(session), 0);
+      }
       else if (event === 'SIGNED_OUT') { currentUser = null; currentRole = null; showLoginScreen(); }
     });
   } catch(e) { showLoginScreen('db'); }
