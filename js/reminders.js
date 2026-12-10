@@ -274,7 +274,7 @@ function remSmsRow(n) {
 // ── HISTORY ───────────────────────────────────────────────────
 function remRenderHistory(filter = 'all') {
   const rows = SMS_NOTIFS.filter(n => filter === 'all' || n.status === filter);
-  const typeLabel = { dot_inspection:'Periodic Inspection', brake_service:'Brake Inspection', pm_service:'PM Service' };
+  const typeLabel = { dot_inspection:'Periodic Inspection', brake_service:'Brake Inspection', pm_service:'PM Service', safety_alert:'Safety alert' };
   const toneMap  = { pending:'is-none', sent:'is-warn', failed:'is-crit', acknowledged:'is-warn', completed:'is-ok' };
   const labelMap = { pending:'Pending', sent:'Sent', failed:'Failed', acknowledged:'Confirmed', completed:'Done' };
   const _sv=(d,w)=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="'+(w||'1.9')+'" stroke-linecap="round" stroke-linejoin="round">'+d+'</svg>';
@@ -352,7 +352,7 @@ function remRenderReplies() {
         '<span class="v2-phone-who" style="flex:1;min-width:0">' +
           '<span class="v2-phone-who-name">' + esc(driver ? driver.name : r.from_number) + '</span>' +
           '<span class="v2-rem-msg">&ldquo;' + esc(r.body) + '&rdquo;</span>' +
-          (notif ? '<span class="v2-phone-who-truck">' + (TYPE[notif.reminder_type] || '') + ' reminder</span>' : '') +
+          (notif ? '<span class="v2-phone-who-truck">' + (notif.reminder_type === 'safety_alert' ? 'Safety alert' : (TYPE[notif.reminder_type] || '') + ' reminder') + '</span>' : '') +
         '</span>' +
         '<span class="v2-cell-dim" style="white-space:nowrap">' + remTimeAgo(r.received_at) + '</span>' +
         '<span class="v2-phone-badge ' + (acked ? 'is-ok' : 'is-warn') + '">' + (acked ? 'ACK' : 'Not acked') + '</span>' +

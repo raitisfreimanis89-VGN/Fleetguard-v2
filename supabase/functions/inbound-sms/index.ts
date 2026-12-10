@@ -22,6 +22,11 @@ const LINK_REQUEST_PATTERN = /\blink\b/i;
 const CONFIRM_REPLY =
   "Safety & Compliance: Confirmation received. Please text back DONE once the work is finished. Thank you! ✓";
 
+// Reply to an OK on a violation text (reminder_type 'safety_alert', migration
+// 032). There is no work to finish, so no DONE request. Plain ASCII keeps it
+// in one GSM-7 segment.
+const SAFETY_THANKS = "VGN Safety: Received, thank you. Drive safe.";
+
 // Send an SMS back through the Google Voice bot
 async function sendReply(to: string, message: string) {
   try {
@@ -123,18 +128,23 @@ serve(async (req) => {
   }
 
   // ── Find most recent active notification for driver ───────
+  // A violation text ('safety_alert') counts too: when it is the latest thing
+  // we sent him, his OK belongs to it, not to an older maintenance reminder.
   let notificationId: string | null = null;
+  let notificationType: string | null = null;
   if (driverId) {
     const { data: notif } = await sb
       .from("sms_notifications")
-      .select("id")
+      .select("id, reminder_type")
       .eq("driver_id", driverId)
       .in("status", ["sent", "pending", "acknowledged"])
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
     notificationId = notif?.id ?? null;
+    notificationType = notif?.reminder_type ?? null;
   }
+  const isSafetyAlert = notificationType === "safety_alert";
 
   // ── Log the inbound reply ─────────────────────────────────
   await sb.from("sms_replies").insert({
@@ -157,7 +167,9 @@ serve(async (req) => {
   }
 
   // Relay the driver's reply to their dispatcher (background; never blocks).
-  if (driverId && assignedVehicle?.id) {
+  // Not for a reply to a violation text: those go to the safety manager only
+  // (owner's decision, 2026-12-03), and he sees the reply on the Reminders page.
+  if (driverId && assignedVehicle?.id && !isSafetyAlert) {
     bgRun(notifyDispatcher(sb, assignedVehicle.id, `FleetGuard - ${driverName ?? "Driver"} (Truck #${assignedVehicle.truck_number}) replied: "${trimmed}"`));
   }
 
@@ -197,7 +209,25 @@ serve(async (req) => {
     }
   }
 
-  if (notificationId) {
+  if (notificationId && isSafetyAlert) {
+    // Reply to a violation text: OK (or DONE) means "received". Confirm that
+    // text and thank him; his maintenance reminders are left alone.
+    if (ACK_PATTERN.test(trimmed) || DONE_PATTERN.test(trimmed)) {
+      await sb
+        .from("sms_notifications")
+        .update({ status: "acknowledged", acknowledged_at: new Date().toISOString() })
+        .eq("id", notificationId);
+
+      let onVacation = false;
+      if (driverId) {
+        const { data: dv } = await sb
+          .from("drivers").select("on_vacation").eq("id", driverId).maybeSingle();
+        onVacation = !!dv?.on_vacation;
+      }
+      if (driverPhone && !onVacation) await sendReply(driverPhone, SAFETY_THANKS);
+      action = onVacation ? "safety_acknowledged_no_reply_vacation" : "safety_acknowledged";
+    }
+  } else if (notificationId) {
     // DONE - work finished. Check first (more specific than OK).
     if (DONE_PATTERN.test(trimmed)) {
       await sb
