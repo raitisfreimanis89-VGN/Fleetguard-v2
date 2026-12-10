@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Camera Beeps &amp; Voice Alerts</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@600;700;800&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<!-- Driver-facing guide to the Samsara dash cam's in-cab warnings.
+     Content mirrors the "Driver Guide — Samsara Camera Beeps and Voice Alerts"
+     doc. Keep it to what DRIVERS hear and do: the safety manager's alert
+     routing and camera status live in a separate internal sheet and must not
+     be copied here (this page is public). -->
+<style>
+  :root{
+    --bg:#eef2f6; --surface:#ffffff; --surface2:#f6f9fc;
+    --ink:#0f172a; --ink2:#475569; --ink3:#8b97a8; --line:#e3e9f0;
+    --accent:#0e9aa7; --accent-soft:rgba(14,154,167,.12);
+    --amber:#d98510; --amber-soft:rgba(217,133,16,.14);
+    --red:#dc2626; --red-soft:rgba(220,38,38,.10);
+    --green:#12a565; --green-soft:rgba(18,165,101,.13);
+    --shadow:0 1px 3px rgba(15,23,42,.07), 0 14px 32px -16px rgba(15,23,42,.20);
+  }
+  @media (prefers-color-scheme:dark){ :root:not([data-theme="light"]){
+    --bg:#0a101c; --surface:#141d2e; --surface2:#1a2436;
+    --ink:#f1f5f9; --ink2:#9fb0c5; --ink3:#697d97; --line:#25324a;
+    --accent:#3fc7d4; --accent-soft:rgba(63,199,212,.15);
+    --amber:#e8b25e; --amber-soft:rgba(232,178,94,.14);
+    --red:#f2726f; --red-soft:rgba(242,114,111,.14);
+    --green:#38c88a; --green-soft:rgba(56,200,138,.15);
+    --shadow:0 1px 3px rgba(0,0,0,.45), 0 16px 36px -16px rgba(0,0,0,.6);
+  }}
+  :root[data-theme="dark"]{
+    --bg:#0a101c; --surface:#141d2e; --surface2:#1a2436;
+    --ink:#f1f5f9; --ink2:#9fb0c5; --ink3:#697d97; --line:#25324a;
+    --accent:#3fc7d4; --accent-soft:rgba(63,199,212,.15);
+    --amber:#e8b25e; --amber-soft:rgba(232,178,94,.14);
+    --red:#f2726f; --red-soft:rgba(242,114,111,.14);
+    --green:#38c88a; --green-soft:rgba(56,200,138,.15);
+    --shadow:0 1px 3px rgba(0,0,0,.45), 0 16px 36px -16px rgba(0,0,0,.6);
+  }
+  *{box-sizing:border-box;}
+  body{margin:0; background:var(--bg); color:var(--ink); font-family:'Inter',-apple-system,'Segoe UI',Arial,sans-serif; -webkit-font-smoothing:antialiased;}
+  a{color:var(--accent);}
+
+  .hero{
+    background:
+      radial-gradient(1100px 300px at 12% -10%, rgba(14,154,167,.26), transparent 60%),
+      radial-gradient(800px 260px at 92% -20%, rgba(120,170,210,.14), transparent 55%),
+      linear-gradient(170deg,#0d1526 0%,#131d31 100%);
+    color:#f5f8fc; padding:2.6rem 1.5rem 2.2rem; border-bottom:1px solid rgba(255,255,255,.06);
+  }
+  .wrap{max-width:940px; margin:0 auto;}
+  .back{display:inline-block; color:#9fd8de; text-decoration:none; font-size:.88rem; font-weight:600; margin-bottom:1rem;}
+  .back:hover{text-decoration:underline;}
+  .brand{display:flex; align-items:center; gap:.55rem; font-weight:800; font-family:'Manrope',sans-serif; color:#e8eefc; font-size:.95rem;}
+  .brand .dot{width:9px;height:9px;border-radius:50%;background:#34d399;box-shadow:0 0 0 4px rgba(52,211,153,.18);}
+  .hero h1{font-family:'Manrope',sans-serif; font-weight:800; font-size:2.2rem; letter-spacing:-.02em; margin:1rem 0 0;}
+  .hero .sub{color:#adbdd6; margin:.55rem 0 0; font-size:1.05rem; max-width:62ch; line-height:1.5;}
+  .hero .sub b{color:#f5f8fc;}
+
+  main{max-width:940px; margin:0 auto; padding:2rem 1.5rem 3rem;}
+  h2.sec{font-family:'Manrope',sans-serif; font-weight:800; font-size:1.3rem; letter-spacing:-.01em; margin:2.4rem 0 .4rem;}
+  h2.sec:first-of-type{margin-top:0;}
+  .lead{color:var(--ink2); line-height:1.55; margin:0 0 1rem;}
+
+  /* warnings: one card each, so it reads on a phone */
+  .warns{display:grid; grid-template-columns:1fr 1fr; gap:.9rem;}
+  .warn{background:var(--surface); border:1px solid var(--line); border-left:4px solid var(--accent); border-radius:14px; padding:1rem 1.15rem; box-shadow:var(--shadow);}
+  .warn.urgent{border-left-color:var(--red);}
+  .warn h3{font-family:'Manrope',sans-serif; font-weight:800; font-size:1.05rem; margin:0 0 .5rem;}
+  .warn .row{display:flex; gap:.6rem; font-size:.93rem; line-height:1.45; padding:.25rem 0;}
+  .warn .k{flex:0 0 3.6rem; font-size:.7rem; font-weight:800; letter-spacing:.06em; text-transform:uppercase; color:var(--ink3); padding-top:.18rem;}
+  .warn .do{font-weight:600;}
+  .note{color:var(--ink2); font-size:.92rem; line-height:1.5; margin:1rem 0 0;}
+
+  .callout{margin-top:1rem; background:var(--amber-soft); border:1px solid var(--amber); border-radius:14px; padding:1rem 1.15rem; color:var(--ink); font-size:.95rem; line-height:1.5;}
+  .callout b{color:var(--amber);}
+  .callout.red{background:var(--red-soft); border-color:var(--red);}
+  .callout.red b{color:var(--red);}
+
+  /* bullet and numbered lists as cards */
+  .list{background:var(--surface); border:1px solid var(--line); border-radius:16px; box-shadow:var(--shadow); margin:0; padding:.4rem 1.2rem; list-style:none;}
+  .list li{padding:.7rem 0; border-top:1px dashed var(--line); line-height:1.5; font-size:.95rem; color:var(--ink2);}
+  .list li:first-child{border-top:none;}
+  .list li b{color:var(--ink);}
+  ol.list{counter-reset:step;}
+  ol.list li{display:flex; gap:.8rem; counter-increment:step;}
+  ol.list li::before{content:counter(step); flex:0 0 1.7rem; height:1.7rem; border-radius:50%; background:var(--accent-soft); color:var(--accent); font-family:'IBM Plex Mono',monospace; font-weight:600; font-size:.85rem; display:flex; align-items:center; justify-content:center;}
+
+  footer{max-width:940px; margin:0 auto; padding:0 1.5rem 3rem; color:var(--ink3); font-size:.85rem; line-height:1.5;}
+  footer .rule{height:1px; background:var(--line); margin-bottom:1.1rem;}
+  footer a{color:var(--accent);}
+
+  @media (max-width:640px){
+    .warns{grid-template-columns:1fr;}
+    .hero{padding:2rem 1.2rem 1.8rem;}
+    .hero h1{font-size:1.75rem;}
+    main{padding:1.5rem 1rem 2.5rem;}
+    h2.sec{font-size:1.15rem;}
+  }
+</style>
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap">
+      <a class="back" href="guides.html">&larr; All guides</a>
+      <div class="brand">&#x1F69B; FleetGuard <span class="dot"></span></div>
+      <h1>Camera Beeps &amp; Voice Alerts</h1>
+      <p class="sub">The Samsara camera warns you so you can fix it right away. <b>One warning is not a write-up &mdash; it is a heads-up.</b></p>
+    </div>
+  </header>
+
+  <main>
+
+    <!-- ── WHAT YOU HEAR ─────────────────────────────────────── -->
+    <h2 class="sec">What you hear and what to do</h2>
+    <p class="lead">Each warning is a beep or a short voice message. Fix it right away and keep driving.</p>
+    <div class="warns">
+      <div class="warn">
+        <h3>Following distance</h3>
+        <div class="row"><span class="k">Means</span><span>You are too close to the vehicle ahead.</span></div>
+        <div class="row"><span class="k">Do</span><span class="do">Back off. Keep 7+ seconds of space. Double it in rain, snow or fog.</span></div>
+      </div>
+      <div class="warn urgent">
+        <h3>Forward collision warning</h3>
+        <div class="row"><span class="k">Means</span><span>You could hit something in about 2 seconds.</span></div>
+        <div class="row"><span class="k">Do</span><span class="do">Brake and look ahead now.</span></div>
+      </div>
+      <div class="warn">
+        <h3>Speeding</h3>
+        <div class="row"><span class="k">Means</span><span>You are 5+ mph over the posted limit.</span></div>
+        <div class="row"><span class="k">Do</span><span class="do">Slow down to the limit.</span></div>
+      </div>
+      <div class="warn">
+        <h3>Rolling stop</h3>
+        <div class="row"><span class="k">Means</span><span>You did not fully stop at a stop sign.</span></div>
+        <div class="row"><span class="k">Do</span><span class="do">Full stop, wheels not moving, every time.</span></div>
+      </div>
+      <div class="warn">
+        <h3>Harsh brake, turn or acceleration</h3>
+        <div class="row"><span class="k">Means</span><span>You braked, turned or sped up too hard.</span></div>
+        <div class="row"><span class="k">Do</span><span class="do">Leave more space so you don&#39;t have to brake hard. Take turns slower.</span></div>
+      </div>
+      <div class="warn">
+        <h3>Bad weather</h3>
+        <div class="row"><span class="k">Means</span><span>The weather turned bad where you are.</span></div>
+        <div class="row"><span class="k">Do</span><span class="do">Slow down and double your following distance. If it gets worse, stop somewhere safe and call the safety manager.</span></div>
+      </div>
+    </div>
+    <p class="note">In rain, snow and fog the following distance and speeding warnings can come sooner. When a warning goes off, the camera saves a short video clip.</p>
+    <div class="callout">
+      <b>Speeding:</b> 10+ mph over is reviewed. 15+ mph over goes to the safety manager right away. If you get a ticket for 15+ over, it is a serious violation on your CDL &mdash; 2 of those in 3 years means a 60-day CDL suspension.
+    </div>
+
+    <!-- ── AFTER A WARNING ───────────────────────────────────── -->
+    <h2 class="sec">What happens after a warning</h2>
+    <p class="lead">One warning is coaching. Only repeated warnings lead to a talk.</p>
+    <ul class="list">
+      <li><b>One warning:</b> nothing happens. You fixed it, keep going.</li>
+      <li><b>The same warning again and again:</b> the safety manager may text you &ldquo;call me at your next stop&rdquo;. Never read or answer a text while driving.</li>
+      <li><b>Weekly:</b> the safety manager looks at everyone&#39;s warnings and may go over a clip with you. Clean weeks get noticed too.</li>
+      <li><b>If the safety manager calls while you&#39;re driving,</b> it is important: severe weather ahead, an engine problem, hours running out, or many warnings in a short time (you may be tired). Answer hands-free and pull over at the next safe spot.</li>
+      <li><b>Your safety score</b> is in the Driver App. You may also get some clips there to review yourself.</li>
+    </ul>
+
+    <!-- ── CRASH ─────────────────────────────────────────────── -->
+    <h2 class="sec">If you have a crash</h2>
+    <p class="lead">Your safety comes first, the paperwork second.</p>
+    <ol class="list">
+      <li><span><b>Stop safely.</b> Hazard lights on. Check yourself and anyone else involved.</span></li>
+      <li><span><b>Call 911</b> if anyone is hurt or the truck is blocking traffic.</span></li>
+      <li><span><b>Put out your warning triangles</b> within 10 minutes.</span></li>
+      <li><span><b>Call the safety manager.</b></span></li>
+      <li><span><b>Take photos:</b> the scene, both vehicles, the damage, the other driver&#39;s license, insurance card and plate. Get the police report number.</span></li>
+      <li><span><b>Don&#39;t argue about or admit fault.</b> Stay at the scene until the police clear you.</span></li>
+      <li><span><b>No alcohol for 8 hours</b> after the crash, or until you are tested. You may need a drug and alcohol test, and the safety manager will tell you.</span></li>
+    </ol>
+    <div class="callout red">
+      <b>Any emergency</b> (crash, medical problem, threat): press <b>SOS</b> in the Samsara Driver App. It sends your location and camera video to the safety manager right away.
+    </div>
+
+    <!-- ── ROUTES, PHONES, WEATHER ───────────────────────────── -->
+    <h2 class="sec">Routes, phones and weather</h2>
+    <ul class="list">
+      <li><b>Use Samsara navigation in the Driver App, not phone maps.</b> It knows your truck&#39;s height and weight, so it routes around low bridges and roads closed to trucks.</li>
+      <li><b>Check the map before the trip</b> for construction zones and weather warnings on your route.</li>
+      <li><b>School and work zones:</b> slow down as soon as you see the sign. The camera may not warn you there.</li>
+      <li><b>Phone:</b> hands-free only. Federal law bans holding a phone or texting while driving.</li>
+      <li><b>Log in to the Driver App before you move the truck.</b> Driving with no one logged in shows up as unassigned driving, and you will have to claim that time.</li>
+    </ul>
+
+  </main>
+
+  <footer>
+    <div class="rule"></div>
+    FleetGuard &middot; Samsara camera guide for drivers. Questions about a warning? Call the safety manager. <a href="guides.html">All guides</a>
+  </footer>
+</body>
+</html>

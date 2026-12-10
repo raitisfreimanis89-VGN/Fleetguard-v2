@@ -2980,6 +2980,10 @@ const GUIDE_CARDS=[
    blurb:'When chains are required, how many to carry, and the states that enforce it.',
    meta:['15 STATES','6 CHAINS / 3 BAGS'],href:'winter-chain-law.html',
    search:'winter chain law snow chains required states bags'},
+  {cat:'road',accent:'v2-accent-cyan',art:'',tag:'Samsara &middot; Safety',title:'Camera Beeps &amp; Voice Alerts',
+   blurb:'What each Samsara camera warning means for a driver, what to do, and the steps after a crash.',
+   meta:['6 WARNINGS','SOS'],href:'camera-alerts-guide.html',
+   search:'samsara camera dash cam beeps voice alerts warnings following distance speeding forward collision rolling stop harsh brake crash sos safety score driver app'},
   {cat:'dispatch',accent:'v2-accent-cyan',art:'v2-art-toll',tag:'Calculator',title:'Toll &amp; Route Console',
    blurb:'Two ZIP codes in &mdash; toll cost, fuel cost, and whether going around the toll actually pays.',
    meta:['80K / 5-AXLE','I-PASS'],href:'toll-console.html',
@@ -2995,7 +2999,7 @@ const GUIDE_CARDS=[
 ];
 const GUIDE_SECTIONS=[
   ['truck','Your Truck','Pre-trip, weights and the trailer.','View all truck guides'],
-  ['road','On the Road','Conditions, scales, paperwork and winter rules.','View all road tools'],
+  ['road','On the Road','Conditions, scales, paperwork, winter rules and camera alerts.','View all road tools'],
   ['dispatch','Dispatch &amp; Compliance','Routing, tolls, low clearances and enforcement dates.','View all dispatch guides'],
 ];
 // Presentation state for the guides filter, same shape as the dispatch board's.
