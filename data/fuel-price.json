@@ -1,10 +1,10 @@
 {
   "price": 7,
-  "national": 5.015,
+  "national": 4.786,
   "margin": 0.2,
-  "period": "2026-12-14",
+  "period": "2026-12-21",
   "manual": true,
   "manualSince": "2026-09-21",
   "source": "EIA weekly U.S. on-highway diesel retail average (eia.gov/petroleum/gasdiesel)",
-  "fetchedAt": "2026-12-15T16:11:38Z"
+  "fetchedAt": "2026-12-23T02:50:49Z"
 }
