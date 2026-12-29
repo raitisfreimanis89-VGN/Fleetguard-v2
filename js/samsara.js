@@ -1,6 +1,7 @@
 // ── Samsara alerts waiting for a decision (migration 033) ───────────────────
 // Admins only, at the top of the Safety log page. samsara-poll asks Samsara for
 // major violations every 5 minutes; here an admin sends the text, only logs it, or skips it.
+// A violation switched to automatic is texted by samsara-poll without a press.
 // Reads go through RLS; every change goes through the samsara-inbox function.
 // Uses app.js globals (sb, isAdmin, esc, render, showToast, confirm2, _ssv).
 const SAMSARA=(()=>{
@@ -18,7 +19,7 @@ const SAMSARA=(()=>{
     if(!isAdmin()){ available=false; return; }
     const since=new Date(Date.now()-7*864e5).toISOString();
     const [r,t,n]=await Promise.all([
-      sb.from('samsara_inbox').select('id,kind,occurred_at,truck_number,driver_id,driver_name,speed_mph,limit_mph,over_mph,times,place,incident_url,status,message_parts,parts_sent,last_error,handled_at,handled_by_email')
+      sb.from('samsara_inbox').select('id,kind,occurred_at,truck_number,driver_id,driver_name,speed_mph,limit_mph,over_mph,times,place,incident_url,status,message_parts,parts_sent,last_error,handled_at,handled_by_email,auto')
         .or('status.in.(new,sending,failed),handled_at.gte.'+since).order('occurred_at',{ascending:false}).limit(200),
       sb.from('safety_text_templates').select('kind,parts,approved_at,approved_by_email'),
       sb.from('sms_notifications').select('driver_id,sent_at').eq('reminder_type','safety_alert').gte('sent_at',since).order('sent_at',{ascending:false}).limit(200),
@@ -35,14 +36,39 @@ const SAMSARA=(()=>{
   // No alerts can mean good driving or a broken link, so say it when the link is broken.
   async function checkHealth(){
     if(Date.now()-healthAt<5*6e4) return; healthAt=Date.now();
-    const before=trouble(); health=await call('status');
-    if(trouble()!==before&&currentPage==='safety'&&!isUserBusy()) render();
+    const seen=()=>trouble()+autoLine(), before=seen(); health=await call('status');
+    if(seen()!==before&&currentPage==='safety'&&!isUserBusy()) render();
   }
   function trouble(){
     if(!health||!health.ok||!health.lastPolledAt) return '';
     if(health.pollError) return health.pollError;
     return Date.now()-new Date(health.lastPolledAt)>30*6e4?'The last check was '+dayOf(health.lastPolledAt)+' at '+timeOf(health.lastPolledAt)+'.':'';
   }
+  // ── Automatic texts (sent by samsara-poll, limits in _shared/samsara.ts) ──
+  const autoOn=k=>health&&health.ok&&health.autoOn?health.autoOn[k]:null;
+  function autoLine(){
+    const on=TEXT_KINDS.filter(autoOn); if(!on.length) return '';
+    return '<p class="fg-note">Sent automatically, 9 AM to 9 PM CT: <b>'+on.map(k=>KIND[k].toLowerCase()).join(', ')+'</b>. Everything else waits for you.</p>'
+      +(health.autoNote?'<p class="fg-ssr-err" role="status">'+esc(health.autoNote)+'</p>':'');
+  }
+  function autoHTML(k){
+    if(!health) return 'Checking&hellip;';
+    if(!health.ok) return '';
+    const a=autoOn(k), ok=!!(templates[k]&&templates[k].approved_at);
+    if(a) return '<span>Automatic: <b>on</b> since '+dayOf(a.since)+' at '+timeOf(a.since)+(ok?'':'. Nothing goes out until the wording is approved')+'</span>'
+      +'<button class="v2-btn-ghost" type="button" onclick="SAMSARA.setAuto(\''+k+'\',false)">Turn off</button>';
+    return '<span>Automatic: <b>off</b></span>'+(ok?'<button class="v2-btn-ghost" type="button" onclick="SAMSARA.setAuto(\''+k+'\',true)">Turn on</button>':'');
+  }
+  const drawAuto=()=>TEXT_KINDS.forEach(k=>{ const el=document.getElementById('ssr-auto-'+k); if(el) el.innerHTML=autoHTML(k); });
+  const setAuto=(k,on)=>run(async()=>{
+    if(on&&!await confirm2('Send '+KIND[k].toLowerCase()+' texts automatically?',
+      'Drivers get your approved text without anyone pressing Send, 9 AM to 9 PM CT, and the dispatcher gets a short one. It goes in the safety log. '
+      +(k==='speeding'?'One speeding text per driver per day.':'The camera can be wrong, and you will not see the alert before the driver does.')
+      +' At most 2 texts per driver in 24 hours; anything more waits for you. Alerts already waiting are not sent.','Turn on','btn btn-primary')) return;
+    const x=await call('set_auto',{kind:k,on}); if(!x.ok) return showToast(x.error,'danger');
+    health={...health,autoOn:x.autoOn}; drawAuto();
+    showToast(KIND[k]+': automatic texts are '+(on?'on':'off'));
+  });
   const waiting=()=>rows.filter(r=>['new','failed','sending'].includes(r.status));
   const isBusy=()=>!!(open||setup);
   function reset(){ open=null; setup=null; }
@@ -163,7 +189,7 @@ const SAMSARA=(()=>{
   async function openSetup(){
     if(setup){ setup=null; render(); return; }
     open=null; setup={status:null,key:null}; render();
-    const s=await call('status'); if(setup){ setup.status=s; const el=document.getElementById('ssr-status'); if(el) el.innerHTML=statusHTML(); }
+    const s=await call('status'); if(s.ok||!health){ health=s; drawAuto(); } if(setup){ setup.status=s; const el=document.getElementById('ssr-status'); if(el) el.innerHTML=statusHTML(); }
   }
   const saveTemplate=(kind,approve)=>run(async()=>{
     const parts=[0,1,2,3].map(i=>{ const el=document.getElementById('ssr-t-'+kind+i); return el?el.value.trim():''; }).filter(Boolean);
@@ -206,6 +232,7 @@ const SAMSARA=(()=>{
     const t=templates[k]||{parts:[]}, ok=!!t.approved_at;
     return '<div class="fg-ssr-tpl" id="ssr-tpl-'+k+'"><h3>'+KIND[k]+' <span class="fg-sev '+(ok?'is-ok':'major')+'">'+(ok?'Approved':'Not approved')+'</span></h3>'
       +[0,1,2,3].map(i=>i<3||t.parts[i]?'<textarea class="v2-input" rows="2" maxlength="'+TPL_MAX+'" id="ssr-t-'+k+i+'" aria-label="'+KIND[k]+' part '+(i+1)+'">'+esc(t.parts[i]||'')+'</textarea>':'').join('')
+      +'<div class="fg-ssr-auto" id="ssr-auto-'+k+'">'+autoHTML(k)+'</div>'
       +'<div class="fg-ssr-acts"><button class="v2-btn-primary" type="button" onclick="SAMSARA.saveTemplate(\''+k+'\',true)">Save and approve</button>'
       +'<button class="v2-btn-ghost" type="button" onclick="SAMSARA.saveTemplate(\''+k+'\',false)">Save as draft</button></div></div>';
   }
@@ -255,15 +282,16 @@ const SAMSARA=(()=>{
   }
   function html(){
     if(!available||!isAdmin()) return '';
-    const w=waiting(), skipped=rows.filter(r=>r.status==='skipped').slice(0,5);
+    const w=waiting(), skipped=rows.filter(r=>r.status==='skipped').slice(0,5), auto=rows.filter(r=>r.auto&&r.status==='sent'), line=autoLine();
     return '<section class="v2-form-card fg-ssr '+(w.length?'v2-accent-red':'v2-accent-green')+'" aria-label="Samsara alerts">'
       +'<div class="v2-form-head"><span class="v2-form-ic">'+_ssv(_SAFETY_IC.camera)+'</span><h2>Samsara alerts'+(w.length?' &middot; '+w.length+' waiting':'')+'</h2>'
       +'<button class="v2-btn-ghost fg-ssr-setup-btn" type="button" aria-expanded="'+!!setup+'" onclick="SAMSARA.openSetup()">'+(setup?'Close setup':'Texts and setup')+'</button></div>'
-      +'<div class="v2-form-body">'+(setup?setupHTML():trouble()?'<p class="fg-ssr-err" role="status">Samsara alerts are not coming in. '+esc(trouble())+'</p>':'')
-      +(w.length?w.map(cardHTML).join(''):setup?'':'<p class="fg-note">Nothing is waiting. Speeding, rolling stops and red lights show up here. No text goes out until you press Send.</p>')
+      +'<div class="v2-form-body">'+(setup?setupHTML():trouble()?'<p class="fg-ssr-err" role="status">Samsara alerts are not coming in. '+esc(trouble())+'</p>':'')+(setup?'':line)
+      +(w.length?w.map(cardHTML).join(''):setup?'':'<p class="fg-note">Nothing is waiting. Speeding, rolling stops and red lights show up here.'+(line?'':' No text goes out until you press Send.')+'</p>')
+      +(auto.length&&!setup?'<details class="fg-ssr-skipped"><summary>Sent automatically this week: '+auto.length+'</summary>'+auto.map(r=>'<div>'+KIND[r.kind]+' &middot; '+esc(r.driver_name||'')+' #'+esc(r.truck_number||'?')+' &middot; '+(r.kind==='speeding'?r.speed_mph+' in a '+r.limit_mph+' &middot; ':'')+dayOf(r.occurred_at)+' '+timeOf(r.occurred_at)+'</div>').join('')+'</details>':'')
       +(skipped.length&&!setup?'<details class="fg-ssr-skipped"><summary>Skipped this week</summary>'+skipped.map(r=>'<div>'+KIND[r.kind]+' &middot; '+esc(r.driver_name||'No driver')+' #'+esc(r.truck_number||'?')+' &middot; '+dayOf(r.occurred_at)
         +' <button class="v2-btn-ghost" type="button" onclick="SAMSARA.restore(\''+r.id+'\')">Put back</button></div>').join('')+'</details>':'')
       +'</div></section>';
   }
-  return {load,html,isBusy,reset,badge,toggle,onPlace,onPart,setKind,send,logOnly,skip,restore,openSetup,saveTemplate,newKey,copyKey};
+  return {load,html,isBusy,reset,badge,toggle,onPlace,onPart,setKind,send,logOnly,skip,restore,openSetup,setAuto,saveTemplate,newKey,copyKey};
 })();

@@ -217,7 +217,6 @@ export function badParts(parts: unknown, isTemplate = false): string | null {
 }
 
 const CT = "America/Chicago";
-/** The day in Chicago, YYYY-MM-DD: the safety log is kept in Chicago dates. */
 /** One truck's odometer as the engine computer reports it. Rounded down, like the dash. */
 export function parseOdometer(v: unknown): { truck_number: string; miles: number; read_at: string } | null {
   if (!isObj(v) || !isObj(v.obdOdometerMeters)) return null;
@@ -226,6 +225,7 @@ export function parseOdometer(v: unknown): { truck_number: string; miles: number
   return truck_number && read_at && miles >= 1 && miles <= 9_999_999 ? { truck_number, miles, read_at } : null;
 }
 
+/** The day in Chicago, YYYY-MM-DD: the safety log is kept in Chicago dates. */
 export function chicagoDate(iso: string): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: CT, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
 }
@@ -233,12 +233,70 @@ export function chicagoTime(iso: string): string {
   return new Intl.DateTimeFormat("en-US", { timeZone: CT, hour: "numeric", minute: "2-digit" }).format(new Date(iso)).replace(/\u202f/g, " ") + " CT";
 }
 
+const chicagoDay = (iso: string) => new Intl.DateTimeFormat("en-US", { timeZone: CT, month: "short", day: "numeric" }).format(new Date(iso));
+const plain = (s: unknown) => String(s ?? "").replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, "-").normalize("NFKD").replace(/[^\x20-\x7E]/g, "").replace(/\s+/g, " ").trim();
+
+/**
+ * The approved wording with the blanks filled in, as the Safety log page fills it
+ * (js/samsara.js; a test keeps the two the same). A value we do not have stays
+ * visible as {blank}, and badParts refuses it. A long address is cut to city and state.
+ */
+export function fillParts(parts: string[], r: Violation & { driver_name: string | null }): string[] {
+  const f = plain(r.driver_name).split(" ")[0], place = r.place ?? "";
+  const fill = (where: string) => {
+    const p = plain(where);
+    const v: Record<string, unknown> = { name: (f === f.toUpperCase() ? f.charAt(0) + f.slice(1).toLowerCase() : f) || null, speed: r.speed_mph, limit: r.limit_mph, over: r.over_mph,
+      when: `${chicagoDay(r.occurred_at)} at ${chicagoTime(r.occurred_at)}`, place: p ? " at " + p : "" };
+    return parts.map((x) => x.replace(/\{(\w+)\}/g, (m, k) => (v[k] === null || v[k] === undefined ? m : String(v[k]))));
+  };
+  return [place, place.split(", ").slice(-2).join(", "), ""].map(fill).find((t) => t.every((x) => x.length <= PART_MAX)) ?? fill(place);
+}
+
+// ── Automatic texts: which waiting alerts go out without a press ──
+export const AUTO = {
+  FROM_HOUR: 9, TO_HOUR: 21,     // Chicago time; what happens at night waits for the morning
+  MAX_AGE_H: 16,                 // older than this is left for an admin
+  PER_DRIVER: 2,                 // texts to one driver in 24 hours, pressed ones included
+  SPEEDING_GAP_H: 12,            // and never two speeding texts closer than this, or for the same day
+  PER_DAY: 30,                   // all drivers together in 24 hours; a normal day has 11 to 16
+  PER_ROUND: 3,                  // the bot needs about a minute for each
+  PAUSE_MIN: 30,                 // after a text that did not go out
+};
+export type AutoOn = Partial<Record<Kind, { since: string; by: string | null; email: string | null }>>;
+type Alert = Violation & { id: string; driver_id: string | null; vehicle_id: string | null; received_at: string; status: string; auto: boolean; handled_at: string | null; parts_sent: number };
+
+/** `waiting`: open alerts. `recent`: alerts texted in the last two days. `trucks`: how they are now. */
+export function pickAuto(at: Date, on: AutoOn, waiting: Alert[], recent: Alert[], trucks: { id: string; assigned_driver_id: string | null; shop_since?: string | null }[]): { send: Alert[]; note: string | null } {
+  const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: CT, hour: "numeric", hourCycle: "h23" }).format(at));
+  const ago = (iso: string | null) => (at.getTime() - Date.parse(iso ?? "")) / 3600_000;    // hours
+  if (hour < AUTO.FROM_HOUR || hour >= AUTO.TO_HOUR) return { send: [], note: null };
+  const stuck = recent.find((r) => r.auto && r.status !== "sent" && ago(r.handled_at) < AUTO.PAUSE_MIN / 60);
+  if (stuck?.status === "sending") return { send: [], note: null };                          // the last round is still busy
+  if (stuck) return { send: [], note: `The last automatic text did not go out. The next try is ${AUTO.PAUSE_MIN} minutes after it.` };
+  const out = recent.filter((r) => r.status !== "failed" || r.parts_sent > 0), today = out.filter((r) => ago(r.handled_at) < 24);
+  let left = AUTO.PER_DAY - today.filter((r) => r.auto).length;
+  const send: Alert[] = [];
+  for (const w of waiting) {
+    const rule = on[w.kind], truck = trucks.find((t) => t.id === w.vehicle_id);
+    if (!rule || !(Date.parse(w.received_at) > Date.parse(rule.since)) || !(ago(w.occurred_at) <= AUTO.MAX_AGE_H)) continue;
+    // The driver was looked up when the alert came in: send only if they are still on that truck, and it is on the road.
+    if (!w.driver_id || truck?.assigned_driver_id !== w.driver_id || truck.shop_since) continue;
+    const same = (r: Alert) => r.driver_id === w.driver_id;
+    if (send.some(same) || today.filter(same).length >= AUTO.PER_DRIVER) continue;
+    if (w.kind === "speeding" && out.some((r) => same(r) && r.kind === "speeding"
+      && (ago(r.handled_at) < AUTO.SPEEDING_GAP_H || chicagoDate(r.occurred_at) === chicagoDate(w.occurred_at)))) continue;
+    if (left <= 0) return { send, note: `${AUTO.PER_DAY} automatic texts went out in 24 hours, so the rest wait for you.` };
+    if (send.length === AUTO.PER_ROUND) break;
+    send.push(w); left--;
+  }
+  return { send, note: null };
+}
+
 /** One short text for the dispatcher: who, truck, what, when, where. */
 export function dispatcherText(r: Violation & { driver_name: string | null }): string {
-  const day = new Intl.DateTimeFormat("en-US", { timeZone: CT, month: "short", day: "numeric" }).format(new Date(r.occurred_at));
   const what = r.kind === "red_light" ? "Red light" : r.kind === "rolling_stop" ? "Rolling stop"
     : r.speed_mph !== null && r.limit_mph !== null ? `Speeding ${r.speed_mph} in a ${r.limit_mph}` : `Speeding ${r.over_mph} over the limit`;
-  const text = `${r.driver_name ?? "Driver"} #${r.truck_number ?? "?"} - ${what}, ${day} ${chicagoTime(r.occurred_at)}${r.place ? ", " + r.place : ""}`;
+  const text = `${r.driver_name ?? "Driver"} #${r.truck_number ?? "?"} - ${what}, ${chicagoDay(r.occurred_at)} ${chicagoTime(r.occurred_at)}${r.place ? ", " + r.place : ""}`;
   return text.normalize("NFKD").replace(/[^\x20-\x7E]/g, "").slice(0, PART_MAX).trim();
 }
 

@@ -1,7 +1,9 @@
 // node --test supabase/tests/samsara/      (real function code, fake database and SMS bot)
-import test, { beforeEach } from "node:test";
+import test, { afterEach, beforeEach, mock } from "node:test";
+import fs from "node:fs";
 import assert from "node:assert/strict";
 import { db, texts, bot, reset, settle, webhook, inbox, poll, samsara, POLL_KEY } from "./fake-backend.mjs";
+import { AUTO, fillParts, pickAuto } from "../../functions/_shared/samsara.ts";
 
 const post = async (h, body, headers = {}) => {
   const r = await h(new Request("http://x/", { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) }));
@@ -335,4 +337,114 @@ test("miles: a problem is named, tried again next round, and never stops the ale
 test("miles: still saved when an alert list fails", async () => {
   samsara.deny = "speeding-intervals"; samsara.stats = [odo("10001", 100, at(0))];
   assert.equal((await ask()).ok, false); assert.equal(db.truck_miles.length, 1);
+});
+
+// ── automatic texts ──
+afterEach(() => mock.timers.reset());
+// The clock, in minutes from the same noon in Chicago as the trips.
+const clock = (min) => { mock.timers.reset(); mock.timers.enable({ apis: ["Date"], now: noon + min * 60_000 }); };
+const WORDS = { speeding: ["{name}, {speed} mph in a {limit} mph zone{place} on {when}.", "Slow down."], rolling_stop: ["{name}, stop sign{place} on {when}."], red_light: ["{name}, red light{place} on {when}."] };
+const auto = async (...kinds) => { for (const kind of kinds) { await act("save_template", { kind, parts: WORDS[kind], approve: true }); assert.equal((await act("set_auto", { kind, on: true })).ok, true); } };
+const round = async (min) => { clock(min); const r = await ask(); await settle(); return r.texting; };
+const over = (truck, start, max = 121) => trip(truck, start, [start + 5, max, 96.56]);
+const states = () => db.samsara_inbox.map((x) => x.status);
+
+test("auto: off until an admin turns it on, and only on approved wording", async () => {
+  samsara.trips = [over("10001", 0)]; await approve("speeding");
+  assert.equal(await round(20), 0); assert.deepEqual([texts.length, ...states()], [0, "new"]);
+  for (const who of [null, "disp", "banned"]) assert.ok([401, 403].includes((await act("set_auto", { kind: "speeding", on: true }, who)).status));
+  assert.match((await act("set_auto", { kind: "red_light", on: true })).error, /Approve the wording/);
+  assert.match((await act("set_auto", { kind: "other", on: true })).error, /Unknown/);
+  assert.deepEqual((await act("status")).autoOn, {});
+});
+test("auto: the driver gets the approved text, the dispatcher the short one, and it is in the log", async () => {
+  clock(0); await auto("speeding"); samsara.trips = [over("10001", 0)];
+  assert.equal(await round(20), 1);
+  const when = "at 12:05 PM CT", day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" }).format(noon);
+  assert.deepEqual(texts, [{ to: "+15550100001", body: "Alex, 75 mph in a 60 mph zone at I 40, Testville, TX on " + day + " " + when + "." }, { to: "+15550100001", body: "Slow down." },
+    { to: DISPATCHER, body: "ALEX TEST DRIVER #10001 - Speeding 75 in a 60, " + day + " 12:05 PM CT, I 40, Testville, TX" }]);
+  const r = db.samsara_inbox[0], e = db.safety_events[0];
+  assert.deepEqual([r.status, r.auto, r.handled_by, r.handled_by_email], ["sent", true, "admin", "automatic"]);
+  assert.deepEqual([e.action_taken, e.created_by, e.status], ["coached", "admin", "open"]); assert.match(e.description, /Text sent to driver automatically \(2 parts\)\.\nDispatcher Dana texted\.$/);
+  assert.equal(db.sms_notifications[0].reminder_type, "safety_alert");
+  assert.equal(await round(25), 0); assert.equal(texts.length, 3);
+});
+test("auto: only the kind that is on, and never what was already waiting", async () => {
+  samsara.trips = [over("10001", 0)]; samsara.pages = [[event("RollingStop", "10002")]]; await round(20);
+  clock(30); await auto("speeding"); await round(35);
+  assert.deepEqual([texts.length, ...states()], [0, "new", "new"]);
+  samsara.trips.push(over("10002", 40)); await round(60);
+  assert.deepEqual(toDriver().map((t) => t.to), ["+15550100002", "+15550100002"]);
+  assert.deepEqual(states(), ["new", "new", "sent"]);
+});
+test("auto: nothing at night; the morning round sends it", async () => {
+  clock(0); await auto("speeding"); samsara.trips = [over("10001", 14 * 60)];              // 2 AM
+  for (const h of [14.5, 18, 20.9]) assert.equal(await round(h * 60), 0);
+  assert.equal(await round(21 * 60), 1);                                                    // 9:00 AM
+  assert.deepEqual([9, 20, 21].map((h) => pickAuto(new Date(noon + (h - 12) * 3600_000), { speeding: { since: at(-999) } },
+    [{ id: "a", kind: "speeding", driver_id: "d", vehicle_id: "v", occurred_at: at(-200), received_at: at(-190) }], [], [{ id: "v", assigned_driver_id: "d" }]).send.length), [1, 1, 0]);
+});
+test("auto: one speeding text per driver per day, the rest waits; a new day starts over", async () => {
+  clock(-150); await auto("speeding"); samsara.trips = [over("10001", -160)]; assert.equal(await round(-140), 1);
+  samsara.trips.push(over("10001", 0, 135)); assert.equal(await round(20), 0);
+  assert.deepEqual(states(), ["sent", "new"]);
+  samsara.trips.push(over("10001", 22 * 60)); assert.equal(await round(22 * 60 + 20), 1);
+  assert.deepEqual(states(), ["sent", "new", "sent"]);
+});
+test("auto: at most two texts per driver in 24 hours, pressed ones count", async () => {
+  clock(0); await auto("rolling_stop"); samsara.pages = [[event("RollingStop"), event("RollingStop"), event("RollingStop")]];
+  assert.deepEqual([await round(5), await round(10), await round(15), await round(20)], [1, 1, 0, 0]);
+  assert.deepEqual(states(), ["sent", "sent", "new"]);
+});
+test("auto: no phone, SMS hold, vacation, no driver, another driver by now or in the shop: it waits", async () => {
+  clock(0); await auto("rolling_stop", "speeding");
+  samsara.pages = [[event("RollingStop"), event("RollingStop", "10002"), event("RollingStop", "90001"), event("RollingStop", "90002")]];
+  db.driver_phones[0].sms_hold = true; db.driver_phones.splice(1, 1); await round(5);
+  assert.deepEqual([texts.length, db.safety_events.length, ...states()], [0, 0, "new", "new", "new", "new"]);
+  db.driver_phones[0].sms_hold = false; db.vehicles[0].assigned_driver_id = "d2"; await round(10); assert.equal(texts.length, 0);
+  db.vehicles[0].assigned_driver_id = "d1"; db.vehicles[0].shop_since = "2026-12-01"; await round(15); assert.equal(texts.length, 0);
+  db.vehicles[0].shop_since = null; await round(20); assert.deepEqual(toDriver().map((t) => t.to), ["+15550100001"]);
+});
+test("auto: drivers who cannot be texted do not hold up the others", async () => {
+  clock(0); await auto("rolling_stop");
+  for (const i of [5, 6, 7]) { db.drivers.push({ id: "x" + i, name: "Off Duty", on_vacation: true }); db.driver_phones.push({ driver_id: "x" + i, phone_number: "+1555010001" + i, sms_hold: false }); db.vehicles.push({ id: "t" + i, truck_number: "2000" + i, assigned_driver_id: "x" + i }); }
+  samsara.pages = [[...[5, 6, 7].map((i) => event("RollingStop", "2000" + i)), event("RollingStop", "10002", { startMs: at(3) })]];
+  assert.equal(await round(5), 1); assert.deepEqual(toDriver().map((t) => t.to), ["+15550100002"]);
+});
+test("auto: when the bot fails, the next driver is not tried, it pauses, then goes on", async () => {
+  clock(0); await auto("rolling_stop"); samsara.pages = [[event("RollingStop"), event("RollingStop", "10002")]]; bot.fail = "http";
+  await round(5); assert.deepEqual(states(), ["failed", "new"]);
+  bot.fail = null; assert.equal(await round(10), 0); assert.match((await act("status")).autoNote, /did not go out/); assert.equal(texts.length, 0);
+  assert.equal(await round(40), 1); assert.deepEqual(states(), ["failed", "sent"]); assert.equal((await act("status")).autoNote, null);
+});
+test("auto: turned off means off, also in the middle of a round", async () => {
+  clock(0); await auto("rolling_stop"); samsara.pages = [[event("RollingStop"), event("RollingStop", "10002")]];
+  clock(5); bot.delay = 20; await ask(); await act("set_auto", { kind: "rolling_stop", on: false }); await settle(); bot.delay = 0;
+  assert.ok(toDriver().length <= 1); assert.equal(states()[1], "new"); assert.deepEqual((await act("status")).autoOn, {});
+  const n = texts.length; await round(10); assert.equal(texts.length, n);
+});
+test("auto: a press at the same moment does not double the text", async () => {
+  clock(0); await auto("rolling_stop"); samsara.pages = [[event("RollingStop")]]; db.samsara_config[0].auto_on = {}; await round(5);
+  db.samsara_config[0].auto_on = { rolling_stop: { since: at(0), by: "admin" } }; clock(10);
+  await Promise.all([ask(), act("send", { id: db.samsara_inbox[0].id, parts: ["Alex, stop."] })]); await settle();
+  assert.equal(toDriver().length, 1); assert.equal(db.safety_events.length, 1); assert.equal(db.sms_notifications.length, 1);
+});
+test("auto: the limits per round and per day", () => {
+  const now = new Date(noon), on = { rolling_stop: { since: at(-600) } };
+  const w = Array.from({ length: 10 }, (_, i) => ({ id: "w" + i, kind: "rolling_stop", driver_id: "d" + i, vehicle_id: "v" + i, occurred_at: at(-60), received_at: at(-50) }));
+  const trucks = w.map((x) => ({ id: x.vehicle_id, assigned_driver_id: x.driver_id }));
+  const sent = (n) => Array.from({ length: n }, (_, i) => ({ id: "s" + i, kind: "rolling_stop", driver_id: "x" + i, occurred_at: at(-300), handled_at: at(-200), status: "sent", auto: true, parts_sent: 1 }));
+  assert.deepEqual([pickAuto(now, on, w, [], trucks).send.length, pickAuto(now, on, w, sent(AUTO.PER_DAY - 1), trucks).send.length], [AUTO.PER_ROUND, 1]);
+  const full = pickAuto(now, on, w, sent(AUTO.PER_DAY), trucks); assert.equal(full.send.length, 0); assert.match(full.note, /30 automatic texts/);
+  assert.equal(pickAuto(now, on, [{ ...w[0], occurred_at: at(-17 * 60) }], [], trucks).send.length, 0);
+});
+test("auto: the text is filled in exactly as on the page", () => {
+  const page = fs.readFileSync(new URL("../../../js/samsara.js", import.meta.url), "utf8").replace("return {load,", "return {filled:(t,r)=>{templates={[r.kind]:t};return fill(r,fitPlace(r));},load,");
+  const { filled } = new Function(page + ";return SAMSARA")();
+  const r = { kind: "speeding", driver_name: "ALEX TEST DRIVER", occurred_at: "2026-12-29T22:05:48Z", speed_mph: 76, limit_mph: 65, over_mph: 11, place: "I 85, Charlotte, NC" };
+  const long = "Martin Luther King Junior Memorial Expressway North, Rancho Cucamonga, CA";
+  for (const parts of [...Object.values(WORDS), db.safety_text_templates[0].parts, ["{name} {speed} {limit} {over}{place} {what}"]])
+    for (const x of [r, { ...r, driver_name: "Zo\u00eb O\u2019Neil" }, { ...r, place: null }, { ...r, place: long }, { ...r, place: long + " " + "x".repeat(150) }, { ...r, speed_mph: null }, { ...r, driver_name: null, occurred_at: "2026-07-01T04:59:00Z" }])
+      assert.deepEqual(fillParts(parts, x), filled({ parts }, x));
+  assert.equal(fillParts(db.safety_text_templates[0].parts, r)[0], "Alex, we received a high-severity Samsara speeding alert: 76 mph in a 65 mph zone at I 85, Charlotte, NC on Dec 29 at 4:05 PM CT.");
 });

@@ -1,5 +1,6 @@
 // samsara-poll — asks Samsara for new violations and puts them in samsara_inbox,
-// where an admin decides (samsara-inbox). It never sends a text.
+// where an admin decides (samsara-inbox). It sends a text itself only for a violation
+// an admin switched to automatic, within the limits in pickAuto (_shared/samsara.ts).
 //
 // Two lists: rolling stops and red lights from the safety events (minutes after
 // they happen), speeding from the speeding intervals (when the trip has ended).
@@ -15,8 +16,9 @@
 // Deploy with --no-verify-jwt.
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { sha256Hex } from "../_shared/common.ts";
-import { chicagoDate, parseOdometer, parseSafetyEvent, parseSpeedingTrip, STOP_LABELS, type SpeedingTrip, type Violation } from "../_shared/samsara.ts";
+import { bgRun, sha256Hex } from "../_shared/common.ts";
+import { badParts, chicagoDate, fillParts, parseOdometer, parseSafetyEvent, parseSpeedingTrip, pickAuto, STOP_LABELS, TEXT_KINDS, type SpeedingTrip, type Violation } from "../_shared/samsara.ts";
+import { sendAlert } from "../_shared/samsara-send.ts";
 
 const svc = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SERVICE_ROLE_KEY")!);
 const HOUR = 60 * 60_000;
@@ -26,6 +28,7 @@ const STOPS_BACK = 1 * HOUR, TRIPS_BACK = 12 * HOUR;
 const OLD_MS = 24 * HOUR;       // an old event that was only edited in Samsara is not a new violation
 const MAX_PAGES = 40;
 const MILES_EVERY = 55 * 60_000;
+const AUTO_BUSY = 150_000;           // no new text after this, so the round ends before Supabase stops it
 
 const reply = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -157,10 +160,57 @@ async function store(stops: Stop[], trips: SpeedingTrip[]): Promise<{ added: num
   return out;
 }
 
+/** Sends what an admin switched to automatic, one driver after another. Never throws. */
+async function autoSend(on: Record<string, any>, lastNote: string | null, started: Date): Promise<number> {
+  const kinds = TEXT_KINDS.filter((k) => on?.[k]?.since);
+  const setNote = async (note: string | null) => { if (note !== lastNote) await svc.from("samsara_config").update({ auto_note: note }).eq("id", 1); };
+  try {
+    if (!kinds.length) { await setNote(null); return 0; }
+    const since = (h: number) => new Date(started.getTime() - h * HOUR).toISOString();
+    const [waiting, recent, words] = await Promise.all([
+      svc.from("samsara_inbox").select("*").eq("status", "new").in("kind", kinds).gte("occurred_at", since(24)).order("occurred_at", { ascending: true }),
+      svc.from("samsara_inbox").select("id, kind, driver_id, occurred_at, status, auto, handled_at, parts_sent").in("status", ["sending", "sent", "failed"]).gte("handled_at", since(48)),
+      svc.from("safety_text_templates").select("kind, parts, approved_at"),
+    ]);
+    for (const r of [waiting, recent, words]) check(r.error, "automatic texts");
+    const ids = (key: string) => [...new Set(waiting.data!.map((w: any) => w[key]).filter(Boolean))];
+    const [trucks, phones, away] = await Promise.all([
+      svc.from("vehicles").select("id, assigned_driver_id, shop_since").in("id", ids("vehicle_id")),
+      svc.from("driver_phones").select("driver_id, phone_number, sms_hold").in("driver_id", ids("driver_id")),
+      svc.from("drivers").select("id").in("id", ids("driver_id")).eq("on_vacation", true),
+    ]);
+    for (const r of [trucks, phones, away]) check(r.error, "automatic texts");
+    const reachable = (id: string) => phones.data!.some((p: any) => p.driver_id === id && p.phone_number && !p.sms_hold) && !away.data!.some((d: any) => d.id === id);
+    // Only what can go out as it is; the rest stays in the box for an admin.
+    const text = new Map<string, string[]>();
+    for (const w of waiting.data!) {
+      const t = words.data!.find((x: any) => x.kind === w.kind), parts = t?.approved_at && reachable(w.driver_id) ? fillParts(t.parts, w) : null;
+      if (parts && !badParts(parts)) text.set(w.id, parts);
+    }
+    const { send, note } = pickAuto(started, on, waiting.data!.filter((w: any) => text.has(w.id)), recent.data!, trucks.data!);
+    await setNote(note);
+    if (send.length) bgRun((async () => {
+      try {
+        for (const w of send) {
+          if (Date.now() - started.getTime() > AUTO_BUSY) return;
+          // Switched off a moment ago means off.
+          const { data: c } = await svc.from("samsara_config").select("auto_on").eq("id", 1).maybeSingle();
+          const rule = c?.auto_on?.[w.kind];
+          if (!rule) continue;
+          const r = await sendAlert(svc, { id: w.id, parts: text.get(w.id), seen: w.occurred_at }, { id: rule.by ?? null, email: "automatic", auto: true });
+          if (!r.ok) { console.error("samsara-poll auto:", r.error); if (r.status === 500) return; continue; }
+          if (!await r.work) return;                 // the bot has a problem: do not try it on the next driver
+        }
+      } catch (e) { console.error("samsara-poll auto:", (e as Error).message); }
+    })());
+    return send.length;
+  } catch (e) { console.error("samsara-poll auto:", (e as Error).message); return 0; }
+}
+
 serve(async (req) => {
   if (req.method !== "POST") return reply({ error: "Method not allowed" }, 405);
   const { data: cfg, error: cfgErr } = await svc.from("samsara_config")
-    .select("poll_key_hash, polled_to, min_over_mph, org_id, miles_read_at").eq("id", 1).maybeSingle();
+    .select("poll_key_hash, polled_to, min_over_mph, org_id, miles_read_at, auto_on, auto_note").eq("id", 1).maybeSingle();
   if (cfgErr) { console.error("config read failed:", cfgErr.message); return reply({ error: "Try again" }, 500); }
   const key = req.headers.get("x-poll-key") ?? "";
   if (!cfg?.poll_key_hash || !key || (await sha256Hex(key)) !== cfg.poll_key_hash) return reply({ error: "Unauthorized" }, 401);
@@ -189,7 +239,8 @@ serve(async (req) => {
     if (failed) throw failed.reason;
     // Only a complete round moves the start of the next one.
     await note({ polled_to: started.toISOString(), last_poll_error: null, ...(unknown ? { last_unknown_truck: unknown } : {}) });
-    return reply({ ok: true, stops: stops.length, trips: trips.length, added, joined, miles: miles.status === "fulfilled" ? miles.value : null });
+    const texting = await autoSend(cfg.auto_on, cfg.auto_note, started);
+    return reply({ ok: true, stops: stops.length, trips: trips.length, added, joined, miles: miles.status === "fulfilled" ? miles.value : null, texting });
   } catch (e) {
     const msg = e instanceof SamsaraError ? e.message : "FleetGuard could not save the alerts.";
     console.error("samsara-poll:", (e as Error).message);

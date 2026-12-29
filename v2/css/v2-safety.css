@@ -184,6 +184,7 @@ button.fg-cam:hover { background: var(--v2-green); color: var(--v2-ink-on-accent
 .fg-ssr-tpl { margin-top: var(--v2-s5); }
 .fg-ssr-tpl h3 { margin: 0 0 var(--v2-s3); font-size: var(--v2-fs-md, 15px); }
 .fg-ssr-tpl textarea { margin-bottom: var(--v2-s3); }
+.fg-ssr-auto { display: flex; flex-wrap: wrap; align-items: center; gap: var(--v2-s3); margin-bottom: var(--v2-s3); font-size: var(--v2-fs-sm); }
 .fg-sev.is-ok { background: var(--v2-green-soft); color: var(--v2-green-hi); border: 1px solid var(--v2-green-ring); }
 .fg-ssr-key { display: flex; flex-wrap: wrap; align-items: center; gap: var(--v2-s3); margin: var(--v2-s3) 0; }
 .fg-ssr-key code { padding: 8px 10px; border: 1px solid var(--v2-line-strong); border-radius: var(--v2-r-md); font-size: 12px; overflow-wrap: anywhere; user-select: all; }

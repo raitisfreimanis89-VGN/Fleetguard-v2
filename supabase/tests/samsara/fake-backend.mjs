@@ -13,7 +13,7 @@ export const samsara = {};   // the pretend Samsara API
 export let background = [];
 
 const DEFAULTS = {
-  samsara_inbox: () => ({ status: "new", times: 1, trip_keys: [], parts_sent: 0, message_parts: null, last_error: null, safety_event_id: null, notification_id: null,
+  samsara_inbox: () => ({ status: "new", auto: false, times: 1, trip_keys: [], parts_sent: 0, message_parts: null, last_error: null, safety_event_id: null, notification_id: null,
     handled_by: null, handled_by_email: null, handled_at: null, received_at: new Date().toISOString() }),
   safety_events: () => ({ status: "open", action_taken: "none", created_at: new Date().toISOString() }),
 };
@@ -29,7 +29,7 @@ export function reset() {
     dispatcher_phones: [{ dispatcher_name: "Dana", phone_number: "+15550100009", sms_hold: false }],
     vehicles: [{ id: "v1", truck_number: "10001", assigned_driver_id: "d1", assigned_dispatcher: "Dana" }, { id: "v2", truck_number: "10002", assigned_driver_id: "d2", assigned_dispatcher: "Nobody" }, { id: "v3", truck_number: "90001", assigned_driver_id: null }, { id: "v4", truck_number: "90002", assigned_driver_id: "d3" }],
     samsara_config: [{ id: 1, key_hash: null, key_created_at: null, min_over_mph: 15, alert_kinds: {}, last_received_at: null, last_event_type: null, last_unknown_truck: null,
-      miles_read_at: null, miles_error: null, org_id: "1", poll_key_hash: POLL_HASH, polled_to: null, last_polled_at: null, last_poll_error: null }],
+      miles_read_at: null, miles_error: null, auto_on: {}, auto_note: null, org_id: "1", poll_key_hash: POLL_HASH, polled_to: null, last_polled_at: null, last_poll_error: null }],
     safety_text_templates: ["speeding", "rolling_stop", "red_light"].map((kind) => ({ kind, approved_at: null, approved_by_email: null, parts: [
       kind === "speeding" ? "{name}, we received a high-severity Samsara speeding alert: {speed} mph in a {limit} mph zone{place} on {when}." : "{name}, we just received a critical Samsara alert for running a " + (kind === "red_light" ? "red light" : "stop sign") + "{place} on {when}.",
       "Slow down and drive safe. This has been logged in your safety file.", 'We want you home safe. Please reply "OK" once parked to confirm you received this.'] })),
