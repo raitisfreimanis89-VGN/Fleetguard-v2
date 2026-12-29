@@ -339,6 +339,9 @@ async function loadAll() {
   }
   SAFETY_AVAILABLE = !saf.error && !!saf.data;
   if (SAFETY_AVAILABLE) SAFETY_EVENTS = saf.data;
+  // Samsara alerts waiting for a decision (migration 033, js/samsara.js). On its own,
+  // so a problem there costs only that panel.
+  if (typeof SAMSARA !== 'undefined') { try { await SAMSARA.load(); } catch (e) { console.error('samsara load failed', e); } }
   SAFETY_RANK_AVAILABLE = isAdmin() ? SAFETY_AVAILABLE : !srk.error && Array.isArray(srk.data);
   SAFETY_RANK_ROWS = isAdmin() || !SAFETY_RANK_AVAILABLE ? [] : srk.data;
   // Defect tracking switches itself on only once migration 011 has been applied.
@@ -916,6 +919,7 @@ function renderSafetyLog(){
   const crashes12=ev.filter(e=>e.dot_recordable&&e.event_date>=safetyDaysAgo(365)).length;
   const watch=[...new Set(ev.map(e=>e.driver_id).filter(Boolean))].filter(id=>driverSafety(id).onWatch).length;
   const tile=(acc,n,l)=>'<div class="v2-pulse-stat '+acc+'"><span class="v2-pulse-num">'+n+'</span><span class="v2-pulse-label">'+l+'</span></div>';
+  if(typeof SAMSARA!=='undefined') html+=SAMSARA.html();
   html+='<div class="fg-sf-tiles">'
     +tile(open.length?'v2-accent-amber':'v2-accent-green',open.length,'Open &mdash; need follow-up')
     +tile(serious90?'v2-accent-red':'v2-accent-green',serious90,'Major or worse, last 90 days')
@@ -1757,7 +1761,7 @@ function navigate(page,vehicleId,opts){
   if(!pageAllowed(page)) return;
   if(page!=='dispatcher-board') currentDispatcherFilter=null;
   shopFormFor=null;   // a half-filled in-shop form doesn't follow you to the next page
-  if(page!=='safety') safetyForm=null;
+  if(page!=='safety'){ safetyForm=null; if(typeof SAMSARA!=='undefined') SAMSARA.reset(); }
   currentPage=page; currentVehicleId=vehicleId||null;
   // Browser history: Back/Forward move between pages, and CRM pages get a
   // #/crm/... link that survives a refresh or can be opened directly.
@@ -4791,7 +4795,7 @@ function isUserBusy(){
   if(ae&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return true;
   // An open form counts too, even with focus on one of its buttons: a refresh
   // re-renders the page and would wipe whatever has been typed into it.
-  if(safetyForm||shopFormFor) return true;
+  if(safetyForm||shopFormFor||(typeof SAMSARA!=='undefined'&&SAMSARA.isBusy())) return true;
   for(const m of document.querySelectorAll('.modal-overlay')){
     if(getComputedStyle(m).display!=='none') return true;
   }

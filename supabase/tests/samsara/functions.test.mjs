@@ -1,0 +1,154 @@
+// node --test supabase/tests/samsara/      (real function code, fake database and SMS bot)
+import test, { beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { db, texts, bot, reset, settle, webhook, inbox } from "./fake-backend.mjs";
+
+const post = async (h, body, headers = {}) => {
+  const r = await h(new Request("http://x/", { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) }));
+  return { status: r.status, ...(await r.json()) };
+};
+const act = (action, body = {}, who = "admin") => post(inbox, { action, ...body }, who ? { Authorization: "Bearer " + who } : {});
+let key;
+const sam = (body, k = key) => post(webhook, body, k ? { "X-FleetGuard-Key": k } : {});
+const speeding = (truck = "10001", over = 24.14, start = "2026-12-29T14:54:00Z") => ({ eventType: "SpeedingEventEnded", eventId: "e", eventTime: start,
+  data: { startTime: start, endTime: start, maxSpeedOverKph: over, speedLimitPostedKph: 96.56, vehicle: { id: "s-" + truck, name: truck } } });
+const alert = (truck = "10002") => ({ eventType: "AlertIncident", eventTime: "2026-12-29T17:58:00Z", data: { configurationId: "cfg-1", happenedAtTime: "2026-12-29T17:58:00Z",
+  incidentUrl: "https://cloud.samsara.com/x", conditions: [{ description: "A safety event occurred", details: { safetyEvent: { vehicle: { id: "s-" + truck, name: truck } } } }] } });
+const P = ["Alex, slow down.", "Second part.", 'Reply "OK" once parked.'];
+const approve = (kind) => act("save_template", { kind, parts: ["{name}, hi{place}."], approve: true });
+
+beforeEach(async () => { reset(); key = (await act("new_key")).key; });
+
+test("webhook: refused without the right key, and before any key exists", async () => {
+  assert.equal((await sam(speeding(), null)).status, 401);
+  assert.equal((await sam(speeding(), "wrong")).status, 401);
+  assert.equal(db.samsara_inbox.length, 0);
+  db.samsara_config[0].key_hash = null;
+  assert.equal((await sam(speeding(), key)).status, 401);
+  assert.equal((await sam(speeding(), "")).status, 401);
+});
+test("webhook: only the hash of the key is stored; a new key kills the old one", async () => {
+  assert.equal(JSON.stringify(db.samsara_config).includes(key), false);
+  const old = key; key = (await act("new_key")).key;
+  assert.equal((await sam(speeding(), old)).status, 401);
+  assert.equal((await sam(speeding())).stored, true);
+});
+test("webhook: truck finds the driver; repeats and small speeding are not stored; nobody is texted", async () => {
+  assert.equal((await sam(speeding())).stored, true);
+  await sam(speeding());
+  assert.equal((await sam(speeding("10001", 16))).stored, false);
+  assert.equal((await sam({ eventType: "Ping", event: {} })).status, 200);
+  assert.equal((await sam("not json")).status, 400);
+  assert.equal(db.samsara_inbox.length, 1);
+  const r = db.samsara_inbox[0];
+  assert.deepEqual([r.driver_id, r.vehicle_id, r.speed_mph, r.over_mph, r.status], ["d1", "v1", 75, 15, "new"]);
+  assert.equal((await sam(speeding("99999"))).stored, false);   // not a FleetGuard truck
+  assert.equal((await act("status")).unknownTruck, "99999");
+  await sam(speeding("90001"));
+  assert.deepEqual(db.samsara_inbox.slice(1).map((x) => [x.vehicle_id, x.driver_id]), [["v3", null]]);
+  const odd = alert(); odd.data.conditions = []; await sam(odd);   // no truck in the message: kept, so it can be read
+  assert.equal(db.samsara_inbox[2].truck_number, null);
+  assert.equal(texts.length, 0); assert.equal(db.safety_events.length, 0);
+});
+
+test("inbox: admins only", async () => {
+  for (const who of [null, "nobody", "disp", "banned"]) assert.ok([401, 403].includes((await act("status", {}, who)).status), String(who));
+});
+test("send: refused until the wording is approved", async () => {
+  await sam(speeding()); const id = db.samsara_inbox[0].id;
+  assert.match((await act("send", { id, parts: P })).error, /Approve the wording/);
+  await approve("speeding");
+  await act("save_template", { kind: "speeding", parts: ["{name}, changed."], approve: false });
+  assert.match((await act("send", { id, parts: P })).error, /Approve the wording/);
+  await settle(); assert.equal(texts.length, 0); assert.equal(db.safety_events.length, 0);
+});
+test("send: text, safety log, SMS log", async () => {
+  await approve("speeding"); await sam(speeding()); const id = db.samsara_inbox[0].id;
+  assert.equal((await act("send", { id, parts: P })).ok, true);
+  assert.equal(db.sms_notifications.length, 1, "logged before the parts go out, so an OK matches it");
+  await settle();
+  assert.deepEqual(texts.map((t) => [t.to, t.body]), P.map((p) => ["+15550100001", p]));
+  const n = db.sms_notifications[0], e = db.safety_events[0];
+  assert.deepEqual([n.reminder_type, n.status, n.message_body, n.driver_id], ["safety_alert", "sent", P.join("\n"), "d1"]);
+  assert.deepEqual([e.event_type, e.severity, e.event_date, e.action_taken, e.status, e.created_by], ["Speeding", "critical", "2026-12-29", "coached", "open", "admin"]);
+  assert.match(e.description, /75 mph in a 60 mph zone \(\+15\)\nText sent to driver \(3 parts\)/);
+  assert.equal(db.samsara_inbox[0].status, "sent");
+});
+test("send: two clicks at once send one text", async () => {
+  await approve("speeding"); await sam(speeding()); const id = db.samsara_inbox[0].id;
+  const r = await Promise.all([act("send", { id, parts: P }), act("send", { id, parts: P })]);
+  await settle();
+  assert.deepEqual(r.map((x) => !!x.ok).sort(), [false, true]);
+  assert.equal(texts.length, 3); assert.equal(db.safety_events.length, 1);
+  assert.equal((await act("send", { id, parts: P })).status, 409);
+});
+test("send: bot stops half way; the retry sends only the rest, one log entry", async () => {
+  await approve("speeding"); await sam(speeding()); const id = db.samsara_inbox[0].id;
+  bot.fail = (n) => n === 2;
+  await act("send", { id, parts: P }); await settle();
+  assert.equal(texts.length, 1);
+  assert.deepEqual([db.samsara_inbox[0].status, db.samsara_inbox[0].parts_sent], ["failed", 1]);
+  assert.equal(db.safety_events[0].action_taken, "none");
+  bot.fail = null;
+  await act("send", { id, parts: ["changed", "Second better.", P[2]] }); await settle();
+  assert.deepEqual(texts.map((t) => t.body), [P[0], "Second better.", P[2]]);
+  assert.equal(db.safety_events.length, 1); assert.equal(db.sms_notifications.length, 1);
+  assert.equal(db.safety_events[0].action_taken, "coached");
+  assert.equal(db.sms_notifications[0].message_body, [P[0], "Second better.", P[2]].join("\n"));
+});
+test("send: one that died half way opens again after 10 minutes, not before", async () => {
+  await approve("speeding"); await sam(speeding()); const r = db.samsara_inbox[0];
+  const died = (min) => Object.assign(r, { status: "sending", parts_sent: 1, message_parts: [...P], handled_at: new Date(Date.now() - min * 60_000).toISOString() });
+  died(9); assert.equal((await act("send", { id: r.id, parts: P })).status, 409); assert.equal((await act("log_only", { id: r.id })).ok, false);
+  died(11); assert.equal((await act("send", { id: r.id, parts: P })).sending, 2); await settle();
+  assert.deepEqual(texts.map((t) => t.body), P.slice(1));
+});
+test("send: no answer from the bot is reported, not repeated", async () => {
+  await approve("speeding"); await sam(speeding()); bot.fail = "timeout";
+  await act("send", { id: db.samsara_inbox[0].id, parts: P }); await settle();
+  assert.match(db.samsara_inbox[0].last_error, /Check Google Voice/);
+  assert.equal(db.sms_notifications[0].status, "failed");
+});
+test("send: no driver, vacation, SMS hold, blanks", async () => {
+  await approve("speeding");
+  await sam(speeding("90001")); await sam(speeding("90002")); await sam(speeding());
+  const [a, b, c] = db.samsara_inbox;
+  assert.match((await act("send", { id: a.id, parts: P })).error, /No driver/);
+  assert.match((await act("send", { id: b.id, parts: P })).error, /vacation/);
+  assert.match((await act("send", { id: c.id, parts: ["Hi {name}"] })).error, /blank/);
+  db.driver_phones[0].sms_hold = true;
+  assert.match((await act("send", { id: c.id, parts: P })).error, /hold/);
+  await settle(); assert.equal(texts.length, 0);
+});
+test("alert of unknown kind: picked once, remembered next time", async () => {
+  await sam(alert()); const r = db.samsara_inbox[0];
+  assert.equal(r.kind, "other");
+  assert.match((await act("send", { id: r.id, parts: P })).error, /Pick what happened/);
+  assert.equal((await act("log_only", { id: r.id })).ok, false);
+  assert.equal((await act("set_kind", { id: r.id, kind: "speeding" })).ok, false);
+  assert.equal((await act("set_kind", { id: r.id, kind: "rolling_stop" })).ok, true);
+  const next = alert(); next.data.happenedAtTime = "2026-12-30T10:00:00Z"; await sam(next);
+  assert.equal(db.samsara_inbox[1].kind, "rolling_stop");
+});
+test("log only: in the safety log, no text", async () => {
+  await sam(speeding("10002")); const id = db.samsara_inbox[0].id;
+  assert.equal((await act("log_only", { id })).ok, true); await settle();
+  assert.deepEqual([db.safety_events.length, db.safety_events[0].action_taken, texts.length, db.sms_notifications.length], [1, "none", 0, 0]);
+  assert.equal((await act("log_only", { id })).ok, false); assert.equal(db.safety_events.length, 1);
+});
+test("the typed place is kept in the safety log, but never replaces Samsara's", async () => {
+  await approve("speeding"); await sam(speeding()); await sam(speeding("10002"));
+  await act("send", { id: db.samsara_inbox[0].id, parts: P, place: " I-40,  Amarillo TX " }); await settle();
+  await act("log_only", { id: db.samsara_inbox[1].id, place: "US-287" });
+  assert.match(db.safety_events[0].description, /\nI-40, Amarillo TX\n/);
+  assert.match(db.safety_events[1].description, /\nUS-287\n/);
+  const a = alert(); a.data.address = "Main St"; await sam(a); await act("set_kind", { id: db.samsara_inbox[2].id, kind: "red_light" });
+  await act("log_only", { id: db.samsara_inbox[2].id, place: "Other St" });
+  assert.match(db.safety_events[2].description, /Main St/);
+});
+test("skip and put back: no log entry", async () => {
+  await sam(speeding()); const id = db.samsara_inbox[0].id;
+  assert.equal((await act("skip", { id })).ok, true); assert.equal((await act("skip", { id })).ok, false);
+  assert.equal((await act("restore", { id })).ok, true);
+  assert.equal(db.samsara_inbox[0].status, "new"); assert.equal(db.safety_events.length, 0);
+});
