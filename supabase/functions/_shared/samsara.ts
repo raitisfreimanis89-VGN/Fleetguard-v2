@@ -182,7 +182,8 @@ export function parseSpeedingTrip(trip: unknown, cfg: { min_over_mph: number; or
   const bad = trip.intervals.flatMap((i: any) => {
     const top = num(i?.maxSpeedKilometersPerHour), posted = num(i?.postedSpeedLimitKilometersPerHour), when = isoTime(i?.startTime);
     if (!top || !posted || !when || i.isDismissed === true) return [];
-    const speed = mph(top), limit = mph(posted);
+    // Like Samsara's own page: the speed is rounded down, the sign to the nearest.
+    const speed = Math.floor(top / 1.609344 + 1e-6), limit = mph(posted);
     return speed - limit >= cfg.min_over_mph ? [{ i, when, speed, limit, over: speed - limit }] : [];
   });
   if (!bad.length) return null;

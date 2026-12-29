@@ -225,6 +225,13 @@ test("poll: speeding is judged by mph, not by Samsara's label; the worst of the 
   assert.deepEqual([r.driver_id, r.place, r.occurred_at], ["d1", "Main Street, Testville, TX", at(20)]);
   assert.equal(r.incident_url, "https://cloud.samsara.com/o/1/fleet/reports/safety/speeding/devices/910001/trip/" + Date.parse(at(20)));
 });
+test("poll: speeds are the same as on Samsara's page", async () => {
+  // km/h and limit from the API, then what Samsara's Trip Speeding Summary showed for them.
+  for (const [max, lim, speed, limit] of [[97.99, 72, 60, 45], [106.99, 89, 66, 55], [115.99, 89, 72, 55], [110.99, 89, 68, 55], [112, 89, 69, 55], [74.99, 48, 46, 30], [119.987, 97, 74, 60], [105.98, 89, 65, 55], [112.65408, 96.56064, 70, 60]]) {
+    db.samsara_inbox = []; samsara.trips = [trip("10001", 0, [5, max, lim])]; await ask();
+    assert.deepEqual(boxes(), [["10001", speed, limit, speed - limit, 1, "new"]]);
+  }
+});
 test("poll: later trips of the day join the waiting alert, once each", async () => {
   const a = trip("10001", 0, [5, 121, 96.56]), b = trip("10001", 90, [95, 129, 96.56], [99, 113, 96.56]), c = trip("10001", 200, [205, 113, 96.56]);
   samsara.trips = [a]; await ask(); await ask();
@@ -251,7 +258,7 @@ test("send: refused when a worse speeding joined after the page was opened", asy
   samsara.trips.push(trip("10001", 90, [95, 135, 96.56])); await ask();
   assert.match((await act("send", { id, parts: P, seen })).error, /worse one/); await settle(); assert.equal(texts.length, 0);
   assert.equal((await act("send", { id, parts: P, seen: at(95) })).ok, true); await settle();
-  assert.match(toDispatcher()[0].body, /Speeding 84 in a 60/);
+  assert.match(toDispatcher()[0].body, /Speeding 83 in a 60/);
 });
 test("poll: the same stop twice is one alert, also after it was skipped", async () => {
   samsara.pages = [[event("RollingStop")]];
