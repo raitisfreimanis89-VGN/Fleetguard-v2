@@ -173,7 +173,7 @@ const SAMSARA=(()=>{
     if(!s.ok) return '<p class="fg-note">'+esc(s.error)+'</p>';
     let h='<p class="fg-note">'+(s.lastReceivedAt?'Samsara last sent something on <b>'+dayOf(s.lastReceivedAt)+' at '+timeOf(s.lastReceivedAt)+'</b>.'
       :s.hasKey?'The key is made. Samsara has not sent anything yet.':'Not connected yet. Make a key, then paste it into the Samsara webhook.')
-      +' Speeding is shown from <b>'+esc(s.minOver||15)+' mph over</b>.</p>';
+      +' Speeding is shown from <b>'+esc(s.minOver)+' mph over</b>.</p>';
     if(s.unknownTruck) h+='<p class="fg-note">Truck <b>'+esc(s.unknownTruck)+'</b> sent an alert but is not in FleetGuard, so it was ignored. If it is yours, add the truck.</p>';
     if(setup.key) h+='<div class="fg-ssr-key"><code>'+esc(setup.key)+'</code><button class="v2-btn-primary" type="button" onclick="SAMSARA.copyKey()">Copy key</button></div>'
       +'<p class="fg-note">Paste it into Samsara as the value of the header <b>X-FleetGuard-Key</b>. It is shown only once.</p>';
@@ -238,7 +238,7 @@ const SAMSARA=(()=>{
       +'<div class="v2-form-head"><span class="v2-form-ic">'+_ssv(_SAFETY_IC.camera)+'</span><h2>Samsara alerts'+(w.length?' &middot; '+w.length+' waiting':'')+'</h2>'
       +'<button class="v2-btn-ghost fg-ssr-setup-btn" type="button" aria-expanded="'+!!setup+'" onclick="SAMSARA.openSetup()">'+(setup?'Close setup':'Texts and setup')+'</button></div>'
       +'<div class="v2-form-body">'+(setup?setupHTML():'')
-      +(w.length?w.map(cardHTML).join(''):setup?'':'<p class="fg-note">Nothing is waiting. Speeding from 15 mph over, rolling stops and red lights show up here. No text goes out until you press Send.</p>')
+      +(w.length?w.map(cardHTML).join(''):setup?'':'<p class="fg-note">Nothing is waiting. Speeding, rolling stops and red lights show up here. No text goes out until you press Send.</p>')
       +(skipped.length&&!setup?'<details class="fg-ssr-skipped"><summary>Skipped this week</summary>'+skipped.map(r=>'<div>'+KIND[r.kind]+' &middot; '+esc(r.driver_name||'No driver')+' #'+esc(r.truck_number||'?')+' &middot; '+dayOf(r.occurred_at)
         +' <button class="v2-btn-ghost" type="button" onclick="SAMSARA.restore(\''+r.id+'\')">Put back</button></div>').join('')+'</details>':'')
       +'</div></section>';

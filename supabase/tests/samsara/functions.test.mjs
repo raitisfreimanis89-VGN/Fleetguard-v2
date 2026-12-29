@@ -179,3 +179,10 @@ test("skip and put back: no log entry", async () => {
   assert.equal((await act("restore", { id })).ok, true);
   assert.equal(db.samsara_inbox[0].status, "new"); assert.equal(db.safety_events.length, 0);
 });
+test("speeding from 10 over: kept, 10 to 14 is major, 15 and up is critical", async () => {
+  db.samsara_config[0].min_over_mph = 10;
+  assert.equal((await sam(speeding("10001", 14.5))).stored, false);                              // 9 over
+  await sam(speeding("10001", 16.1)); await sam(speeding("10001", 24.14, "2026-12-29T16:00:00Z")); // 10 and 15 over
+  for (const r of [...db.samsara_inbox]) await act("log_only", { id: r.id });
+  assert.deepEqual(db.safety_events.map((e) => e.severity), ["major", "critical"]);
+});
