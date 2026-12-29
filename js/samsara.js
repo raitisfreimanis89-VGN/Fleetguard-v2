@@ -84,6 +84,9 @@ const SAMSARA=(()=>{
     return parts.length?'':'There is no wording for this violation yet.';
   }
 
+  // The dispatcher gets one short text after the driver's (samsara-inbox writes it).
+  function dispatcherOf(r){ const v=VEHICLES.find(x=>x.truckNumber===r.truck_number); return v?String(v.assignedDispatcher||'').trim():''; }
+
   // ── Actions ──
   const find=id=>rows.find(r=>r.id===id);
   function toggle(id){
@@ -122,7 +125,7 @@ const SAMSARA=(()=>{
   const send=id=>run(async()=>{
     const r=find(id); if(!open||blocked(r)) return;
     const parts=open.parts.map(p=>p.trim());
-    if(!await confirm2('Send this text to '+r.driver_name+'?',KIND[r.kind]+', truck '+r.truck_number+', '+dayOf(r.occurred_at)+' '+timeOf(r.occurred_at)+'. It also goes in the safety log.','Send text','btn btn-primary')) return;
+    if(!await confirm2('Send this text to '+r.driver_name+'?',KIND[r.kind]+', truck '+r.truck_number+', '+dayOf(r.occurred_at)+' '+timeOf(r.occurred_at)+'. It also goes in the safety log.'+(dispatcherOf(r)?' Dispatcher '+dispatcherOf(r)+' gets a short text after it.':''),'Send text','btn btn-primary')) return;
     const x=await call('send',{id,parts,place:open.place}); if(!x.ok) return showToast(x.error,'danger');
     await done('Sending to '+r.driver_name);
   });
@@ -221,6 +224,7 @@ const SAMSARA=(()=>{
     h+='<div class="fg-ssr-label">Text to the driver</div>'
       +open.parts.map((p,i)=>'<div class="fg-ssr-part"><textarea class="v2-input" rows="2" id="ssr-p'+i+'" aria-label="Part '+(i+1)+'"'+(i<sent?' disabled':'')+' oninput="SAMSARA.onPart('+i+',this.value)">'+esc(p)+'</textarea>'
         +'<span id="ssr-c'+i+'" class="'+(problem([p])?'is-bad':'')+'">'+(i<sent?'already sent':p.trim().length+' / '+PART_MAX)+'</span></div>').join('');
+    if(r.driver_id) h+='<p class="fg-note">'+(dispatcherOf(r)?'After the driver, dispatcher <b>'+esc(dispatcherOf(r))+'</b> gets one short text: name, truck, violation, time and place.':'This truck has no dispatcher in FleetGuard, so only the driver gets a text.')+'</p>';
     h+='<p class="fg-ssr-why" id="ssr-why" role="status">'+esc(why)+'</p><div class="fg-ssr-acts">'
       +'<button class="v2-btn-primary" type="button" id="ssr-send"'+(why?' disabled':'')+' onclick="SAMSARA.send(\''+r.id+'\')">'+(sent?'Send the rest':'Send text')+'</button>'
       +'<button class="v2-btn-ghost" type="button" onclick="SAMSARA.logOnly(\''+r.id+'\')">'+(sent?'Stop here, keep it in the log':'Log only, no text')+'</button>'

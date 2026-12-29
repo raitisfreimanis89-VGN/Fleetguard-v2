@@ -15,6 +15,9 @@ const speeding = (truck = "10001", over = 24.14, start = "2026-12-29T14:54:00Z")
 const alert = (truck = "10002") => ({ eventType: "AlertIncident", eventTime: "2026-12-29T17:58:00Z", data: { configurationId: "cfg-1", happenedAtTime: "2026-12-29T17:58:00Z",
   incidentUrl: "https://cloud.samsara.com/x", conditions: [{ description: "A safety event occurred", details: { safetyEvent: { vehicle: { id: "s-" + truck, name: truck } } } }] } });
 const P = ["Alex, slow down.", "Second part.", 'Reply "OK" once parked.'];
+const DISPATCHER = "+15550100009";
+const toDriver = () => texts.filter((t) => t.to !== DISPATCHER);
+const toDispatcher = () => texts.filter((t) => t.to === DISPATCHER);
 const approve = (kind) => act("save_template", { kind, parts: ["{name}, hi{place}."], approve: true });
 
 beforeEach(async () => { reset(); key = (await act("new_key")).key; });
@@ -67,19 +70,42 @@ test("send: text, safety log, SMS log", async () => {
   assert.equal((await act("send", { id, parts: P })).ok, true);
   assert.equal(db.sms_notifications.length, 1, "logged before the parts go out, so an OK matches it");
   await settle();
-  assert.deepEqual(texts.map((t) => [t.to, t.body]), P.map((p) => ["+15550100001", p]));
+  assert.deepEqual(toDriver().map((t) => [t.to, t.body]), P.map((p) => ["+15550100001", p]));
   const n = db.sms_notifications[0], e = db.safety_events[0];
   assert.deepEqual([n.reminder_type, n.status, n.message_body, n.driver_id], ["safety_alert", "sent", P.join("\n"), "d1"]);
   assert.deepEqual([e.event_type, e.severity, e.event_date, e.action_taken, e.status, e.created_by], ["Speeding", "critical", "2026-12-29", "coached", "open", "admin"]);
   assert.match(e.description, /75 mph in a 60 mph zone \(\+15\)\nText sent to driver \(3 parts\)/);
   assert.equal(db.samsara_inbox[0].status, "sent");
 });
+test("dispatcher: one short text, after the driver's last part", async () => {
+  await approve("speeding"); await sam(speeding());
+  await act("send", { id: db.samsara_inbox[0].id, parts: P, place: "I-40, Amarillo TX" }); await settle();
+  assert.deepEqual(texts.at(-1), { to: DISPATCHER, body: "ALEX TEST DRIVER #10001 - Speeding 75 in a 60, Dec 29 8:54 AM CT, I-40, Amarillo TX" });
+  assert.match(db.safety_events[0].description, /Text sent to driver \(3 parts\)\.\nDispatcher Dana texted\.$/);
+});
+test("dispatcher: nothing until the driver has it all, nor on log only or skip", async () => {
+  await approve("speeding"); await sam(speeding()); await sam(speeding("10001", 30, "2026-12-29T16:00:00Z")); await sam(speeding("10001", 30, "2026-12-29T17:00:00Z"));
+  bot.fail = (n) => n === 2;
+  await act("send", { id: db.samsara_inbox[0].id, parts: P }); await settle(); bot.fail = null;
+  await act("log_only", { id: db.samsara_inbox[1].id }); await act("skip", { id: db.samsara_inbox[2].id }); await settle();
+  assert.equal(toDispatcher().length, 0);
+});
+test("dispatcher: a problem there is written down and never spoils the driver's text", async () => {
+  await approve("speeding"); await sam(speeding("10002")); await sam(speeding());
+  await act("send", { id: db.samsara_inbox[0].id, parts: P }); await settle();
+  assert.match(db.safety_events[0].description, /Dispatcher Nobody not texted: no phone number\./);
+  bot.fail = (n) => n === 7;      // 3 parts, 3 parts, then the dispatcher
+  await act("send", { id: db.samsara_inbox[1].id, parts: P }); await settle();
+  assert.match(db.safety_events[1].description, /Dispatcher Dana not texted: the SMS bot refused/);
+  assert.deepEqual(db.samsara_inbox.map((x) => [x.status, x.last_error]), [["sent", null], ["sent", null]]);
+  assert.equal(db.safety_events[1].action_taken, "coached");
+});
 test("send: two clicks at once send one text", async () => {
   await approve("speeding"); await sam(speeding()); const id = db.samsara_inbox[0].id;
   const r = await Promise.all([act("send", { id, parts: P }), act("send", { id, parts: P })]);
   await settle();
   assert.deepEqual(r.map((x) => !!x.ok).sort(), [false, true]);
-  assert.equal(texts.length, 3); assert.equal(db.safety_events.length, 1);
+  assert.equal(toDriver().length, 3); assert.equal(toDispatcher().length, 1); assert.equal(db.safety_events.length, 1);
   assert.equal((await act("send", { id, parts: P })).status, 409);
 });
 test("send: bot stops half way; the retry sends only the rest, one log entry", async () => {
@@ -91,7 +117,8 @@ test("send: bot stops half way; the retry sends only the rest, one log entry", a
   assert.equal(db.safety_events[0].action_taken, "none");
   bot.fail = null;
   await act("send", { id, parts: ["changed", "Second better.", P[2]] }); await settle();
-  assert.deepEqual(texts.map((t) => t.body), [P[0], "Second better.", P[2]]);
+  assert.deepEqual(toDriver().map((t) => t.body), [P[0], "Second better.", P[2]]);
+  assert.equal(toDispatcher().length, 1);
   assert.equal(db.safety_events.length, 1); assert.equal(db.sms_notifications.length, 1);
   assert.equal(db.safety_events[0].action_taken, "coached");
   assert.equal(db.sms_notifications[0].message_body, [P[0], "Second better.", P[2]].join("\n"));
@@ -101,7 +128,7 @@ test("send: one that died half way opens again after 10 minutes, not before", as
   const died = (min) => Object.assign(r, { status: "sending", parts_sent: 1, message_parts: [...P], handled_at: new Date(Date.now() - min * 60_000).toISOString() });
   died(9); assert.equal((await act("send", { id: r.id, parts: P })).status, 409); assert.equal((await act("log_only", { id: r.id })).ok, false);
   died(11); assert.equal((await act("send", { id: r.id, parts: P })).sending, 2); await settle();
-  assert.deepEqual(texts.map((t) => t.body), P.slice(1));
+  assert.deepEqual(toDriver().map((t) => t.body), P.slice(1));
 });
 test("send: no answer from the bot is reported, not repeated", async () => {
   await approve("speeding"); await sam(speeding()); bot.fail = "timeout";

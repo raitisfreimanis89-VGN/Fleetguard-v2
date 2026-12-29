@@ -55,25 +55,31 @@ export function sixDigitCode(): string {
  * Notify the dispatcher assigned to a vehicle. Resolves vehicle → assigned
  * dispatcher → dispatcher_phones (respecting sms_hold) and texts via the gvoice
  * bot. Never throws — dispatcher notifications must never break the main flow.
+ * Says what happened, for callers that want to record it.
  */
-export async function notifyDispatcher(sb: any, vehicleId: string | null, message: string): Promise<void> {
+export async function notifyDispatcher(sb: any, vehicleId: string | null, message: string): Promise<{ sent: boolean; name: string; why: string }> {
+  let name = "";
+  const no = (why: string) => ({ sent: false, name, why });
   try {
-    if (!vehicleId) return;
+    if (!vehicleId) return no("no truck");
     const GV_URL = Deno.env.get("GV_SERVICE_URL");
     const GV_SECRET = Deno.env.get("GV_SERVICE_SECRET");
-    if (!GV_URL || !GV_SECRET) return;
+    if (!GV_URL || !GV_SECRET) return no("SMS bot not set up");
     const { data: v } = await sb.from("vehicles").select("assigned_dispatcher").eq("id", vehicleId).maybeSingle();
-    const disp = (v?.assigned_dispatcher ?? "").trim();
-    if (!disp) return;
+    const disp = name = (v?.assigned_dispatcher ?? "").trim();
+    if (!disp) return no("no dispatcher on this truck");
     const { data: dp } = await sb.from("dispatcher_phones").select("phone_number, sms_hold").eq("dispatcher_name", disp).maybeSingle();
-    if (!dp?.phone_number || dp.sms_hold) return;
-    await fetch(`${GV_URL}/send`, {
+    if (!dp?.phone_number) return no("no phone number");
+    if (dp.sms_hold) return no("on SMS hold");
+    const gv = await fetch(`${GV_URL}/send`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": GV_SECRET },
       body: JSON.stringify({ to: dp.phone_number, body: message }),
       signal: AbortSignal.timeout(90_000),
-    }).catch(() => {});
-  } catch { /* swallow — never block the caller */ }
+    });
+    const out = await gv.json().catch(() => ({}));
+    return gv.ok && out?.ok !== false ? { sent: true, name, why: "" } : no(`the SMS bot refused (HTTP ${gv.status})`);
+  } catch { return no("no answer from the SMS bot"); /* never block the caller */ }
 }
 
 /** Run a promise in the background (Edge Runtime) so it never delays the response. */

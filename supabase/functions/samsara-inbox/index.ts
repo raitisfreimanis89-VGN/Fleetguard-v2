@@ -6,8 +6,8 @@
 // Deploy with --no-verify-jwt (browser-called; auth enforced in-code).
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { preflight, json, sha256Hex, bgRun } from "../_shared/common.ts";
-import { badParts, safetyEntry, TEXT_KINDS } from "../_shared/samsara.ts";
+import { preflight, json, sha256Hex, bgRun, notifyDispatcher } from "../_shared/common.ts";
+import { badParts, dispatcherText, safetyEntry, TEXT_KINDS } from "../_shared/samsara.ts";
 
 const SUPABASE_URL   = Deno.env.get("SUPABASE_URL")!;
 const ANON_KEY       = Deno.env.get("SUPABASE_ANON_KEY")!;
@@ -74,11 +74,19 @@ async function deliver(row: any, phone: string, parts: string[], eventId: string
   await svc.from("samsara_inbox").update({ status: "sent", last_error: null }).eq("id", row.id);
   await svc.from("sms_notifications").update({ error_message: null }).eq("id", notificationId);
   const { data: ev } = await svc.from("safety_events").select("description, action_taken").eq("id", eventId).maybeSingle();
+  const description = `${ev?.description ?? ""}\nText sent to driver (${parts.length} parts).`.trim();
   await svc.from("safety_events").update({
-    description: `${ev?.description ?? ""}\nText sent to driver (${parts.length} parts).`.trim(),
+    description,
     action_taken: !ev || ev.action_taken === "none" ? "coached" : ev.action_taken,
     updated_at: now(),
   }).eq("id", eventId);
+
+  // Only once the driver has the whole text. The log says whether it went out.
+  const d = await notifyDispatcher(svc, row.vehicle_id, dispatcherText(row));
+  const who = d.name ? `Dispatcher ${d.name}` : "Dispatcher";
+  await svc.from("safety_events").update({
+    description: `${description}\n${who} ${d.sent ? "texted." : `not texted: ${d.why}.`}`, updated_at: now(),
+  }).eq("id", eventId).eq("description", description);   // leave it alone if someone edited it meanwhile
 }
 
 async function send(b: any, admin: { id: string; email: string | null }): Promise<Response> {

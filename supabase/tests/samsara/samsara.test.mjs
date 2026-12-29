@@ -1,7 +1,7 @@
 // node --test supabase/tests/samsara/samsara.test.mjs   (node 24: reads .ts directly)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseSamsara, badParts, safetyEntry, chicagoDate, chicagoTime } from "../../functions/_shared/samsara.ts";
+import { parseSamsara, badParts, dispatcherText, safetyEntry, chicagoDate, chicagoTime } from "../../functions/_shared/samsara.ts";
 
 const cfg = { min_over_mph: 15, alert_kinds: {} };
 const speeding = (over, limit = 104.607, extra = {}) => ({
@@ -91,4 +91,12 @@ test("safety log entry: Chicago date and time, severity", () => {
   assert.equal(safetyEntry({ ...parseSamsara(alert(), { ...cfg, alert_kinds: { "cfg-1": "rolling_stop" } }).row, ...base }).severity, "major");
   assert.equal(chicagoDate("2026-12-30T03:00:00Z"), "2026-12-29");
   assert.equal(chicagoTime("2026-07-01T15:05:00Z"), "10:05 AM CT");
+});
+
+test("dispatcher text: one message, plain letters, whatever comes in", () => {
+  const r = { ...parseSamsara(alert(), { ...cfg, alert_kinds: { "cfg-1": "red_light" } }).row, driver_name: "Jos\u00e9 Sample" };
+  assert.equal(dispatcherText(r), "Jose Sample #10002 - Red light, Dec 29 11:58 AM CT");
+  assert.equal(dispatcherText({ ...r, kind: "rolling_stop", place: "US-287, Cameron MT" }), "Jose Sample #10002 - Rolling stop, Dec 29 11:58 AM CT, US-287, Cameron MT");
+  assert.ok(dispatcherText({ ...r, place: "x".repeat(300) }).length <= 153);
+  assert.match(dispatcherText({ ...parseSamsara(speeding(32.2, null), cfg).row, driver_name: null }), /^Driver #10001 - Speeding 20 over the limit, /);
 });

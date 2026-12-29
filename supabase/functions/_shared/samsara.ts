@@ -168,6 +168,15 @@ export function chicagoTime(iso: string): string {
   return new Intl.DateTimeFormat("en-US", { timeZone: CT, hour: "numeric", minute: "2-digit" }).format(new Date(iso)).replace(/\u202f/g, " ") + " CT";
 }
 
+/** One short text for the dispatcher: who, truck, what, when, where. */
+export function dispatcherText(r: Violation & { driver_name: string | null }): string {
+  const day = new Intl.DateTimeFormat("en-US", { timeZone: CT, month: "short", day: "numeric" }).format(new Date(r.occurred_at));
+  const what = r.kind === "red_light" ? "Red light" : r.kind === "rolling_stop" ? "Rolling stop"
+    : r.speed_mph !== null && r.limit_mph !== null ? `Speeding ${r.speed_mph} in a ${r.limit_mph}` : `Speeding ${r.over_mph} over the limit`;
+  const text = `${r.driver_name ?? "Driver"} #${r.truck_number ?? "?"} - ${what}, ${day} ${chicagoTime(r.occurred_at)}${r.place ? ", " + r.place : ""}`;
+  return text.normalize("NFKD").replace(/[^\x20-\x7E]/g, "").slice(0, PART_MAX).trim();
+}
+
 /** The safety log entry for a violation. */
 export function safetyEntry(r: Violation & { vehicle_id: string | null; driver_id: string | null; driver_name: string | null }) {
   const what = r.kind === "speeding" ? "speeding" : r.kind === "red_light" ? "red light" : "rolling stop";
