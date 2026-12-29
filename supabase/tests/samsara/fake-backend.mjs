@@ -1,11 +1,15 @@
-// Runs the REAL samsara-webhook and samsara-inbox code against an in-memory
+// Runs the REAL samsara-webhook, samsara-inbox and samsara-poll code against an in-memory
 // database and a pretend SMS bot. Nothing reaches Supabase, Samsara or a phone.
 import { registerHooks } from "node:module";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+
+export const POLL_KEY = "poll-key-for-tests";
+const POLL_HASH = createHash("sha256").update(POLL_KEY).digest("hex");
 
 export const db = {};
 export const texts = [];                    // what the pretend bot "sent"
 export const bot = { fail: null };          // null | "http" | "timeout" | (n) => boolean
+export const samsara = { pages: [[]], status: 200, asked: [], token: "tok" };   // the pretend Samsara API
 export let background = [];
 
 const DEFAULTS = {
@@ -16,6 +20,7 @@ const DEFAULTS = {
 
 export function reset() {
   texts.length = 0; bot.fail = null; background = [];
+  Object.assign(samsara, { pages: [[]], status: 200, asked: [], token: "tok" });
   for (const k of Object.keys(db)) delete db[k];
   Object.assign(db, {
     profiles: [{ id: "admin", role: "admin", banned_at: null }, { id: "disp", role: "dispatcher", banned_at: null }, { id: "banned", role: "admin", banned_at: "2026-01-01" }],
@@ -23,7 +28,8 @@ export function reset() {
     driver_phones: [{ driver_id: "d1", phone_number: "+15550100001", sms_hold: false }, { driver_id: "d2", phone_number: "+15550100002", sms_hold: false }, { driver_id: "d3", phone_number: "+15550100003", sms_hold: false }],
     dispatcher_phones: [{ dispatcher_name: "Dana", phone_number: "+15550100009", sms_hold: false }],
     vehicles: [{ id: "v1", truck_number: "10001", assigned_driver_id: "d1", assigned_dispatcher: "Dana" }, { id: "v2", truck_number: "10002", assigned_driver_id: "d2", assigned_dispatcher: "Nobody" }, { id: "v3", truck_number: "90001", assigned_driver_id: null }, { id: "v4", truck_number: "90002", assigned_driver_id: "d3" }],
-    samsara_config: [{ id: 1, key_hash: null, key_created_at: null, min_over_mph: 15, alert_kinds: {}, last_received_at: null, last_event_type: null, last_unknown_truck: null }],
+    samsara_config: [{ id: 1, key_hash: null, key_created_at: null, min_over_mph: 15, alert_kinds: {}, last_received_at: null, last_event_type: null, last_unknown_truck: null,
+      poll_key_hash: POLL_HASH, polled_to: null, last_polled_at: null, last_poll_error: null }],
     safety_text_templates: ["speeding", "rolling_stop", "red_light"].map((kind) => ({ kind, approved_at: null, approved_by_email: null, parts: [
       kind === "speeding" ? "{name}, we received a high-severity Samsara speeding alert: {speed} mph in a {limit} mph zone{place} on {when}." : "{name}, we just received a critical Samsara alert for running a " + (kind === "red_light" ? "red light" : "stop sign") + "{place} on {when}.",
       "Slow down and drive safe. This has been logged in your safety file.", 'We want you home safe. Please reply "OK" once parked to confirm you received this.'] })),
@@ -82,10 +88,17 @@ globalThis.__fake = {
     return { from: query, auth: { getUser: async () => (db.profiles.some((p) => p.id === user) ? { data: { user: { id: user, email: user + "@example.test" } }, error: null } : { data: { user: null }, error: { message: "bad" } }) } };
   },
 };
-globalThis.Deno = { env: { get: (k) => ({ GV_SERVICE_URL: "http://bot.test", GV_SERVICE_SECRET: "bot" })[k] ?? "x" } };
+globalThis.Deno = { env: { get: (k) => ({ GV_SERVICE_URL: "http://bot.test", GV_SERVICE_SECRET: "bot", SAMSARA_API_TOKEN: samsara.token })[k] ?? "x" } };
 globalThis.EdgeRuntime = { waitUntil: (p) => background.push(p) };
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
+  if (String(url).startsWith("https://api.samsara.com/")) {
+    const u = new URL(url), n = Number(u.searchParams.get("after") ?? 0);
+    samsara.asked.push({ url: u, auth: init.headers.Authorization });
+    if (samsara.status === "timeout") throw new Error("timeout");
+    if (samsara.status !== 200) return new Response('{"message":"no"}', { status: samsara.status });
+    return Response.json({ data: samsara.pages[n] ?? [], pagination: { endCursor: String(n + 1), hasNextPage: n + 1 < samsara.pages.length } });
+  }
   if (!String(url).startsWith("http://bot.test")) return realFetch(url, init);
   const m = JSON.parse(init.body), n = texts.length + 1;
   const f = typeof bot.fail === "function" ? (bot.fail(n) ? "http" : null) : bot.fail;
@@ -102,5 +115,6 @@ registerHooks({
 reset();
 await import("../../functions/samsara-webhook/index.ts");
 await import("../../functions/samsara-inbox/index.ts");
-export const [webhook, inbox] = handlers;
+await import("../../functions/samsara-poll/index.ts");
+export const [webhook, inbox, poll] = handlers;
 export async function settle() { while (background.length) await background.shift(); }

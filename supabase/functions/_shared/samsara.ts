@@ -1,4 +1,4 @@
-// Reading Samsara's webhook messages, and the rules for a violation text.
+// Reading Samsara's messages (webhook and safety events), and the rules for a violation text.
 // Pure functions only (no Deno, no database), so node can test them:
 //   node --test supabase/tests/samsara/samsara.test.mjs
 
@@ -142,6 +142,36 @@ export function parseSamsara(
   }
 
   return { type: "ignored", reason: `event ${clip(type, 40) ?? "without a type"}` };
+}
+
+/** What samsara-poll asks Samsara for. Moderate is here because its top end rounds up to 10 over. */
+export const EVENT_LABELS = ["RollingStop", "RanRedLight", "ModerateSpeeding", "HeavySpeeding", "SevereSpeeding"];
+
+function addressOf(a: unknown): string | null {
+  if (!isObj(a)) return clip(a, 160);
+  return clip([a.street, a.city ?? a.neighborhood, a.state].filter((x) => typeof x === "string" && x.trim()).join(", "), 160);
+}
+
+/** One event from GET /safety-events/stream. */
+export function parseSafetyEvent(ev: unknown, cfg: { min_over_mph: number }): Parsed {
+  if (!isObj(ev)) return { type: "ignored", reason: "not an object" };
+  const id = clip(ev.id, 80), when = isoTime(ev.startMs, ev.createdAtTime);
+  if (!id || !when) return { type: "ignored", reason: "no id or time" };
+  if (ev.eventState === "dismissed") return { type: "ignored", reason: "dismissed in Samsara" };
+  const labels = (Array.isArray(ev.behaviorLabels) ? ev.behaviorLabels : []).map((l: unknown) => String(isObj(l) ? l.label : l));
+  const row: Violation = {
+    dedup_key: `event:${id}`, kind: "other", occurred_at: when, truck_number: clip(ev.asset?.name, 40),
+    speed_mph: null, limit_mph: null, over_mph: null, place: addressOf(ev.location?.address),
+    incident_url: safeUrl(ev.inboxEventUrl) ?? safeUrl(ev.incidentReportUrl), configuration_id: null,
+  };
+  if (labels.includes("RanRedLight")) return { type: "violation", row: { ...row, kind: "red_light" } };
+  if (labels.includes("RollingStop")) return { type: "violation", row: { ...row, kind: "rolling_stop" } };
+  if (!labels.some((l) => l.endsWith("Speeding"))) return { type: "ignored", reason: "not a violation we text about" };
+  const top = num(ev.speedingMetadata?.maxSpeedKilometersPerHour), posted = num(ev.speedingMetadata?.postedSpeedLimitKilometersPerHour);
+  if (!top || !posted) return { type: "ignored", reason: "speeding without a speed" };
+  const speed_mph = mph(top), limit_mph = mph(posted), over_mph = speed_mph - limit_mph;
+  if (over_mph < cfg.min_over_mph) return { type: "ignored", reason: `only ${over_mph} over` };
+  return { type: "violation", row: { ...row, kind: "speeding", speed_mph, limit_mph, over_mph } };
 }
 
 export const PART_MAX = 153;   // longer than this and Google Voice splits the text itself

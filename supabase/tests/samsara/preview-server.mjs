@@ -5,7 +5,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { db, texts, bot, query, webhook, inbox } from "./fake-backend.mjs";
+import { db, texts, bot, query, webhook, inbox, poll, samsara } from "./fake-backend.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const PORT = +process.env.PORT || 4353;
@@ -38,11 +38,12 @@ http.createServer(async (req, res) => {
       for (const [k, a] of calls) if (typeof q[k] === "function") q = q[k](...a);
       return send(res, 200, JSON.stringify(await q));
     }
+    if (p === "/fake/samsara") { Object.assign(samsara, JSON.parse(await read(req))); return send(res, 200, "{}"); }
     if (p === "/fake/state") return send(res, 200, JSON.stringify({ texts, db }, null, 1));
     if (p === "/fake/bot") { const b = JSON.parse(await read(req)); bot.fail = b.failOn ? (n) => n === b.failOn : null; bot.delay = b.delay ?? 0; return send(res, 200, "{}"); }
-    const fn = /^\/fake\/fn\/(samsara-inbox|samsara-webhook)$/.exec(p);
+    const fn = /^\/fake\/fn\/(samsara-inbox|samsara-webhook|samsara-poll)$/.exec(p);
     if (fn) {
-      const r = await (fn[1] === "samsara-inbox" ? inbox : webhook)(new Request("http://x/", { method: req.method, headers: req.headers, body: req.method === "POST" ? await read(req) : undefined }));
+      const r = await ({ "samsara-inbox": inbox, "samsara-webhook": webhook, "samsara-poll": poll })[fn[1]](new Request("http://x/", { method: req.method, headers: req.headers, body: req.method === "POST" ? await read(req) : undefined }));
       return send(res, r.status, await r.text());
     }
     if (p === "/js/supabase.min.js") return send(res, 200, CLIENT, TYPES[".js"]);

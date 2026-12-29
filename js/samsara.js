@@ -1,6 +1,6 @@
 // ── Samsara alerts waiting for a decision (migration 033) ───────────────────
-// Admins only, at the top of the Safety log page. Samsara sends major violations
-// to samsara-webhook; here an admin sends the text, only logs it, or skips it.
+// Admins only, at the top of the Safety log page. samsara-poll asks Samsara for
+// major violations every 5 minutes; here an admin sends the text, only logs it, or skips it.
 // Reads go through RLS; every change goes through the samsara-inbox function.
 // Uses app.js globals (sb, isAdmin, esc, render, showToast, confirm2, _ssv).
 const SAMSARA=(()=>{
@@ -10,7 +10,7 @@ const SAMSARA=(()=>{
   let available=false, rows=[], templates={}, lastText={};
   let open=null;          // {id, place, parts, touched}: the alert being read
   let setup=null;         // {kind, status, key}: the Texts and setup panel
-  let busy=false, pollTimer=null;
+  let busy=false, pollTimer=null, health=null, healthAt=0;
   const STALE_MS=10*6e4;   // same as in the samsara-inbox function
   const attr=s=>esc(s).replace(/"/g,'&quot;');   // esc() leaves quotes alone; inside an attribute they matter
 
@@ -30,7 +30,18 @@ const SAMSARA=(()=>{
       ?{...x,status:'failed',last_error:'Sending stopped half way. Check Google Voice before you send the rest.'}:x);
     templates=Object.fromEntries(t.data.map(x=>[x.kind,x]));
     lastText={}; (n.data||[]).forEach(x=>{ if(x.driver_id&&!lastText[x.driver_id]) lastText[x.driver_id]=x.sent_at; });
-    badge(); poll();
+    badge(); poll(); checkHealth();
+  }
+  // No alerts can mean good driving or a broken link, so say it when the link is broken.
+  async function checkHealth(){
+    if(Date.now()-healthAt<5*6e4) return; healthAt=Date.now();
+    const before=trouble(); health=await call('status');
+    if(trouble()!==before&&currentPage==='safety'&&!isUserBusy()) render();
+  }
+  function trouble(){
+    if(!health||!health.ok||!health.lastPolledAt) return '';
+    if(health.pollError) return health.pollError;
+    return Date.now()-new Date(health.lastPolledAt)>30*6e4?'The last check was '+dayOf(health.lastPolledAt)+' at '+timeOf(health.lastPolledAt)+'.':'';
   }
   const waiting=()=>rows.filter(r=>['new','failed','sending'].includes(r.status));
   const isBusy=()=>!!(open||setup);
@@ -73,6 +84,11 @@ const SAMSARA=(()=>{
     // A value we do not have stays visible as {blank}, and the text cannot be sent.
     return t.parts.map(x=>x.replace(/\{(\w+)\}/g,(m,k)=>v[k]===null||v[k]===undefined?m:String(v[k])));
   }
+  // Samsara's address can make a text too long: then only the city and state, then nothing.
+  function fitPlace(row){
+    const full=row.place||'', city=full.split(', ').slice(-2).join(', ');
+    return [full,city,''].find(p=>fill(row,p).every(x=>x.length<=PART_MAX))??full;
+  }
   function problem(parts){
     for(let i=0;i<parts.length;i++){
       const p=parts[i].trim();
@@ -93,7 +109,8 @@ const SAMSARA=(()=>{
     if(open&&open.id===id){ open=null; render(); return; }
     const r=find(id); if(!r) return;
     // A failed text keeps the wording it was sent with; the parts already out are locked.
-    open={id,place:r.place||'',parts:r.status==='failed'&&r.message_parts?r.message_parts.slice():fill(r,r.place),touched:false};
+    const place=fitPlace(r);
+    open={id,place,parts:r.status==='failed'&&r.message_parts?r.message_parts.slice():fill(r,place),touched:false};
     setup=null; render();
   }
   function onPlace(v){
@@ -167,14 +184,17 @@ const SAMSARA=(()=>{
   }
 
   // ── Drawing ──
+  const unknownHTML=s=>s.unknownTruck?'<p class="fg-note">Truck <b>'+esc(s.unknownTruck)+'</b> sent an alert but is not in FleetGuard, so it was ignored. If it is yours, add the truck.</p>':'';
   function statusHTML(){
     const s=setup.status;
     if(!s) return '<p class="fg-note">Checking the connection&hellip;</p>';
     if(!s.ok) return '<p class="fg-note">'+esc(s.error)+'</p>';
+    if(s.lastPolledAt) return '<p class="fg-note">FleetGuard asks Samsara every 5 minutes. Last check: <b>'+dayOf(s.lastPolledAt)+' at '+timeOf(s.lastPolledAt)+'</b>'
+      +(s.pollError?'. <b>Problem:</b> '+esc(s.pollError):', all good.')+' Speeding is shown from <b>'+esc(s.minOver)+' mph over</b>.</p>'+unknownHTML(s);
     let h='<p class="fg-note">'+(s.lastReceivedAt?'Samsara last sent something on <b>'+dayOf(s.lastReceivedAt)+' at '+timeOf(s.lastReceivedAt)+'</b>.'
       :s.hasKey?'The key is made. Samsara has not sent anything yet.':'Not connected yet. Make a key, then paste it into the Samsara webhook.')
       +' Speeding is shown from <b>'+esc(s.minOver)+' mph over</b>.</p>';
-    if(s.unknownTruck) h+='<p class="fg-note">Truck <b>'+esc(s.unknownTruck)+'</b> sent an alert but is not in FleetGuard, so it was ignored. If it is yours, add the truck.</p>';
+    h+=unknownHTML(s);
     if(setup.key) h+='<div class="fg-ssr-key"><code>'+esc(setup.key)+'</code><button class="v2-btn-primary" type="button" onclick="SAMSARA.copyKey()">Copy key</button></div>'
       +'<p class="fg-note">Paste it into Samsara as the value of the header <b>X-FleetGuard-Key</b>. It is shown only once.</p>';
     else h+='<button class="v2-btn-ghost" type="button" onclick="SAMSARA.newKey()">'+(s.hasKey?'Make a new key':'Make the key')+'</button>';
@@ -237,7 +257,7 @@ const SAMSARA=(()=>{
     return '<section class="v2-form-card fg-ssr '+(w.length?'v2-accent-red':'v2-accent-green')+'" aria-label="Samsara alerts">'
       +'<div class="v2-form-head"><span class="v2-form-ic">'+_ssv(_SAFETY_IC.camera)+'</span><h2>Samsara alerts'+(w.length?' &middot; '+w.length+' waiting':'')+'</h2>'
       +'<button class="v2-btn-ghost fg-ssr-setup-btn" type="button" aria-expanded="'+!!setup+'" onclick="SAMSARA.openSetup()">'+(setup?'Close setup':'Texts and setup')+'</button></div>'
-      +'<div class="v2-form-body">'+(setup?setupHTML():'')
+      +'<div class="v2-form-body">'+(setup?setupHTML():trouble()?'<p class="fg-ssr-err" role="status">Samsara alerts are not coming in. '+esc(trouble())+'</p>':'')
       +(w.length?w.map(cardHTML).join(''):setup?'':'<p class="fg-note">Nothing is waiting. Speeding, rolling stops and red lights show up here. No text goes out until you press Send.</p>')
       +(skipped.length&&!setup?'<details class="fg-ssr-skipped"><summary>Skipped this week</summary>'+skipped.map(r=>'<div>'+KIND[r.kind]+' &middot; '+esc(r.driver_name||'No driver')+' #'+esc(r.truck_number||'?')+' &middot; '+dayOf(r.occurred_at)
         +' <button class="v2-btn-ghost" type="button" onclick="SAMSARA.restore(\''+r.id+'\')">Put back</button></div>').join('')+'</details>':'')

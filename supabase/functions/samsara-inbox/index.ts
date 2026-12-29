@@ -159,7 +159,8 @@ serve(async (req) => {
       case "status": {
         const { data: c } = await svc.from("samsara_config").select("*").eq("id", 1).maybeSingle();
         return json({ ok: true, hasKey: !!c?.key_hash, keyCreatedAt: c?.key_created_at ?? null,
-          lastReceivedAt: c?.last_received_at ?? null, lastEventType: c?.last_event_type ?? null, unknownTruck: c?.last_unknown_truck ?? null, minOver: c?.min_over_mph ?? 15 });
+          lastReceivedAt: c?.last_received_at ?? null, lastEventType: c?.last_event_type ?? null, unknownTruck: c?.last_unknown_truck ?? null,
+          lastPolledAt: c?.last_polled_at ?? null, pollError: c?.last_poll_error ?? null, minOver: c?.min_over_mph ?? 15 });
       }
       case "new_key": {
         const key = Array.from(crypto.getRandomValues(new Uint8Array(32))).map((x) => x.toString(16).padStart(2, "0")).join("");
