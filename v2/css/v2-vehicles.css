@@ -126,6 +126,7 @@
   box-shadow: 0 6px 20px -4px var(--v2-amber);
 }
 .v2-btn-primary:active { transform: translateY(0); }
+.v2-btn-primary[data-link-btn]:disabled { opacity: .6; cursor: not-allowed; transform: none; box-shadow: none; }
 .v2-form-hint {
   margin: var(--v2-s3) 0 0;
   font-size: var(--v2-fs-xs); color: var(--v2-ink-3);

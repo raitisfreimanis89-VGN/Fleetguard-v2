@@ -128,6 +128,7 @@
   box-shadow: 0 6px 22px -4px var(--v2-amber);
 }
 .v2-btn-send:active { transform: translateY(0); }
+.v2-btn-send[data-link-btn]:disabled { opacity: .6; cursor: not-allowed; transform: none; box-shadow: none; }
 
 .v2-btn-ghost {
   display: inline-flex; align-items: center; gap: var(--v2-s2);

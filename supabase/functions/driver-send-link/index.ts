@@ -14,6 +14,42 @@ const PORTAL_BASE    = Deno.env.get("PORTAL_BASE_URL") ?? "https://fleetguards.a
 
 const svc = createClient(SUPABASE_URL, SERVICE_KEY);
 
+// One link per driver in this window, whoever presses the button.
+const REPEAT_MS = 5 * 60_000;
+// How long the background send may take. The bot needs ~25 s per text and holds
+// 10, so a text at the back of the line can wait a few minutes.
+const SEND_MS  = 130_000;
+const RETRY_MS = 15_000;
+
+/**
+ * Hand one text to the bot. "sending" means nobody knows: the bot stopped
+ * answering but keeps what is in its line, so the text may well still go out.
+ */
+async function deliver(to: string, body: string): Promise<{ status: "sent" | "failed" | "sending"; why: string | null }> {
+  const deadline = Date.now() + SEND_MS;
+  for (;;) {
+    let res: Response;
+    try {
+      res = await fetch(`${GV_SERVICE_URL}/send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-api-key": GV_SECRET },
+        body: JSON.stringify({ to, body }),
+        signal: AbortSignal.timeout(Math.max(deadline - Date.now(), 1_000)),
+      });
+    } catch (e) {
+      return (e as Error)?.name === "TimeoutError"
+        ? { status: "sending", why: "no answer from the SMS bot yet; the text may still go out" }
+        : { status: "failed", why: "SMS bot not reachable" };
+    }
+    if (res.ok) return { status: "sent", why: null };
+    // The tunnel gave up waiting, not the bot.
+    if (res.status === 504 || res.status === 524) return { status: "sending", why: "no answer from the SMS bot yet; the text may still go out" };
+    // Line full: nothing was accepted, so trying again cannot send it twice.
+    if (res.status === 503 && deadline - Date.now() > RETRY_MS * 2) { await new Promise((r) => setTimeout(r, RETRY_MS)); continue; }
+    return { status: "failed", why: res.status === 503 ? "SMS bot is busy" : `SMS bot refused (HTTP ${res.status})` };
+  }
+}
+
 serve(async (req) => {
   const pf = preflight(req); if (pf) return pf;
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
@@ -51,31 +87,46 @@ serve(async (req) => {
   const url = truck ? `${PORTAL_BASE}/${encodeURIComponent(truck)}` : PORTAL_BASE;
   const msg = `FleetGuard pre-trip${truck ? ` for Truck #${truck}` : ""}: tap to start your inspection ${url}`;
 
-  const gv = await fetch(`${GV_SERVICE_URL}/send`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-api-key": GV_SECRET },
-    body: JSON.stringify({ to: ph.phone_number, body: msg }),
-    signal: AbortSignal.timeout(60_000),
-  }).catch((e) => ({ ok: false, statusText: String(e) } as Response));
-
-  // Audit every send (who/when/driver/vehicle).
-  await svc.from("link_sends").insert({
+  // Audit every send (who/when/driver/vehicle). Written BEFORE the text goes out
+  // so a second press sees it. Until Dec 2026 it was written after, and the caller
+  // waited ~25 s with nothing on screen: dispatchers pressed again, and on 28 Dec
+  // one driver got 10 links while the app said "failed".
+  const { data: row, error: rowErr } = await svc.from("link_sends").insert({
     sent_by: user.id,
     sent_by_email: user.email ?? null,
     driver_id: driverId,
     vehicle_id: vehicleId || null,
     phone_masked: maskPhone(ph.phone_number),
-    status: gv.ok ? "sent" : "failed",
-    error_message: gv.ok ? null : "gvoice send failed",
-  });
+    status: "sending",
+  }).select("id").single();
+  if (rowErr || !row) return json({ ok: false, error: "Could not save the send. Nothing was texted, try again." }, 500);
 
-  if (!gv.ok) return json({ ok: false, error: "SMS send failed" }, 502);
+  const { data: recent } = await svc.from("link_sends")
+    .select("id, status, created_at")
+    .eq("driver_id", driverId)
+    .in("status", ["sending", "sent"])
+    .gte("created_at", new Date(Date.now() - REPEAT_MS).toISOString())
+    .order("created_at", { ascending: true })
+    .order("id", { ascending: true })
+    .limit(1);
+  const first = recent?.[0];
+  if (first && first.id !== row.id) {
+    await svc.from("link_sends").delete().eq("id", row.id);
+    return json({ ok: true, already: true, id: first.id, status: first.status, sentAt: first.created_at, sentTo: maskPhone(ph.phone_number) });
+  }
 
-  // Tell the assigned dispatcher a pre-trip link went out (background).
-  try {
-    const { data: dr } = await svc.from("drivers").select("name").eq("id", driverId).maybeSingle();
-    bgRun(notifyDispatcher(svc, vehicleId || null, `FleetGuard - pre-trip link sent to ${dr?.name ?? "driver"}${truck ? ` (Truck #${truck})` : ""}.`));
-  } catch { /* non-fatal */ }
+  // Answer now, text in the background. The page follows the row's status.
+  bgRun((async () => {
+    const r = await deliver(ph.phone_number, msg);
+    await svc.from("link_sends").update({ status: r.status, error_message: r.why }).eq("id", row.id);
+    if (r.status !== "sent") { console.warn(`driver-send-link: truck ${truck || "-"} ${r.status}: ${r.why}`); return; }
 
-  return json({ ok: true, sentTo: maskPhone(ph.phone_number) });
+    // Tell the assigned dispatcher a pre-trip link went out.
+    try {
+      const { data: dr } = await svc.from("drivers").select("name").eq("id", driverId).maybeSingle();
+      await notifyDispatcher(svc, vehicleId || null, `FleetGuard - pre-trip link sent to ${dr?.name ?? "driver"}${truck ? ` (Truck #${truck})` : ""}.`);
+    } catch { /* non-fatal */ }
+  })());
+
+  return json({ ok: true, id: row.id, status: "sending", sentTo: maskPhone(ph.phone_number) });
 });

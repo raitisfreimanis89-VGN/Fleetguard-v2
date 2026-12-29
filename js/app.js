@@ -1443,10 +1443,10 @@ function renderInspections(){
       +'<span class="v2-console-note">Admin only</span></div>'
       +'<div class="v2-console-body"><div class="v2-send-row">'
         +'<div class="v2-field"><label for="sl-vehicle">Send pre-trip link to a driver</label>'
-        +'<span class="v2-select-wrap"><select class="v2-select" id="sl-vehicle">'
+        +'<span class="v2-select-wrap"><select class="v2-select" id="sl-vehicle" onchange="paintLinkBtns()">'
         +'<option value="">&mdash; select truck &mdash;</option>'+opts+'</select>'
         +_sv('<path d="m6 9 6 6 6-6"/>','1.8')+'</span></div>'
-        +'<button class="v2-btn-send" type="button" onclick="doSendLinkFromPicker()">'+_sv(_IC.send,'2')+'Send link</button>'
+        +'<button class="v2-btn-send" type="button" data-link-btn="picker" data-label="Send link" onclick="doSendLinkFromPicker()">'+_sv(_IC.send,'2')+'Send link</button>'
       +'</div>'
       +'<div style="display:flex;gap:var(--v2-s3);align-items:center;flex-wrap:wrap;margin-top:var(--v2-s4)">'
         +'<button id="pti-bulk-btn" class="v2-btn-ghost" type="button" onclick="doBulkSendAll()">'+_sv(_IC.send,'1.8')+'Send PTI link to ALL drivers</button>'
@@ -1526,20 +1526,71 @@ function renderInspections(){
   return html;
 }
 
+// The bot types each text into Google Voice by hand, about 25 seconds a piece.
+// The button says so and stays locked until the text is out, plus 5 minutes:
+// pressing it again used to queue another copy for the same driver.
+const LINK_REPEAT_MS=5*60*1000;
+const LINK_ICON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>';
+const LINK_LOCAL={};   // driverId -> {status:'sending'|'sent', at} for presses in this tab
+function linkState(driverId){
+  const own=LINK_LOCAL[driverId];
+  if(own&&(own.status==='sending'||Date.now()-own.at<LINK_REPEAT_MS)) return own.status;
+  const r=LINK_SENDS.find(x=>x.driverId===driverId&&(x.status==='sent'||x.status==='sending')&&Date.now()-new Date(x.createdAt).getTime()<LINK_REPEAT_MS);
+  return r?r.status:'';
+}
+function linkBtnInner(driverId,label){
+  const s=linkState(driverId);
+  return s==='sending'?'<span class="spinner"></span> Sending… about 30 seconds':s==='sent'?'Link sent ✓':LINK_ICON+label;
+}
+// Repaint every send button on screen. The picker's button follows its truck.
+function paintLinkBtns(){
+  document.querySelectorAll('[data-link-btn]').forEach(b=>{
+    let id=b.dataset.linkBtn;
+    if(id==='picker'){ const sel=document.getElementById('sl-vehicle'); const v=sel&&VEHICLES.find(x=>x.id===sel.value); id=v?v.assignedDriverId:''; }
+    b.innerHTML=linkBtnInner(id,esc(b.dataset.label)); b.disabled=!!linkState(id);
+  });
+}
+function setLinkState(driverId,status){
+  if(status) LINK_LOCAL[driverId]={status,at:Date.now()}; else delete LINK_LOCAL[driverId];
+  paintLinkBtns();
+  if(status==='sent') setTimeout(paintLinkBtns,LINK_REPEAT_MS+500);
+}
+// Follow the text until the bot has sent it. The server answers before that.
+async function followLink(id){
+  const until=Date.now()+150000;
+  while(Date.now()<until){
+    await new Promise(r=>setTimeout(r,4000));
+    const { data }=await sb.from('link_sends').select('status,error_message').eq('id',id).maybeSingle();
+    if(data&&(data.status!=='sending'||data.error_message)) return data;
+  }
+  return {status:'sending'};
+}
+
 async function doSendLink(driverId,vehicleId,truck){
   // admin OR dispatcher may send — server (driver-send-link) is the real gate. Governance updated 2026-07-01.
   if(!currentRole){ showToast('Sign in to send','danger'); return; }
   if(!driverId){ showToast('That truck has no assigned driver','danger'); return; }
   if(!(await shopSendOk(vehicleId,driverId,'pre-trip link'))) return;
+  const forTruck=truck?(' (Truck #'+truck+')'):'';
+  const now=linkState(driverId);
+  if(now){ showToast(now==='sent'?'This driver just got a link'+forTruck+'. You can send another in a few minutes.':'Already sending'+forTruck+'. No need to press again.','warning'); return; }
+  setLinkState(driverId,'sending');
+  showToast('Sending pre-trip link'+forTruck+'. It takes about 30 seconds.','success');
+  let end='';
   try{
     const { data:{ session } } = await sb.auth.getSession();
     const token=session&&session.access_token;
     if(!token){ showToast('Session expired — sign in again','danger'); return; }
     const r=await fetch(DRIVER_FN_BASE+'/driver-send-link',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify({driverId,vehicleId:vehicleId||null})});
     const j=await r.json().catch(()=>({}));
-    if(r.ok&&j.ok) showToast('Pre-trip link sent to '+(j.sentTo||'driver')+(truck?(' (Truck #'+truck+')'):''),'success');
-    else showToast(j.error||('Send failed — HTTP '+r.status),'danger');
+    if(!r.ok||!j.ok){ showToast(j.error||('Send failed — HTTP '+r.status),'danger'); return; }
+    if(j.already&&j.status==='sent'){ end='sent'; showToast('This driver already got a link a few minutes ago'+forTruck+'. Nothing new was sent.','warning'); return; }
+    const res=j.status==='sending'&&j.id?await followLink(j.id):{status:'sent'};
+    if(res.status==='sent'){ end='sent'; showToast('Pre-trip link sent to '+(j.sentTo||'driver')+forTruck,'success'); }
+    else if(res.status==='failed') showToast('Link NOT sent'+forTruck+': '+(res.error_message||'SMS bot problem')+'. You can try again.','danger');
+    else { end='sent'; showToast('The SMS bot is slow'+forTruck+'. The link is still in line, so please don\'t send it again.','warning'); }
   }catch(e){ showToast('Send failed: '+((e&&e.message)||'network'),'danger'); }
+  finally{ setLinkState(driverId,end); }
 }
 // Texts the driver to route for PM service (oil change) at any TA or Love's.
 // Confirmed first: this reaches a real phone, and an accidental click is a
@@ -3825,8 +3876,8 @@ function renderVehicleDetail(){
       '<div style="padding:var(--v2-s5)">'
       +(v.assignedDriverId
         ? '<p class="v2-rem-hint">Text the driver a link to complete a fresh pre-trip inspection. Tyre photos are required.</p>'
-          +'<button class="v2-btn-primary" type="button" onclick="doSendLink(\''+v.assignedDriverId+'\',\''+v.id+'\',\''+esc(v.truckNumber)+'\')">'
-          +_sv(_IC.send,'2')+'Send PTI link'+(driver?' to '+esc(driver.name):'')+'</button>'
+          +'<button class="v2-btn-primary" type="button" data-link-btn="'+v.assignedDriverId+'" data-label="Send PTI link'+(driver?' to '+esc(driver.name).replace(/"/g,'&quot;'):'')+'"'+(linkState(v.assignedDriverId)?' disabled':'')+' onclick="doSendLink(\''+v.assignedDriverId+'\',\''+v.id+'\',\''+esc(v.truckNumber)+'\')">'
+          +linkBtnInner(v.assignedDriverId,'Send PTI link'+(driver?' to '+esc(driver.name):''))+'</button>'
           +'<p class="v2-send-notice">Sent only when you click &mdash; never automatically.</p>'
         : '<div class="v2-override-empty">No driver assigned &mdash; assign one to send a PTI link.</div>')
       +'</div>');
