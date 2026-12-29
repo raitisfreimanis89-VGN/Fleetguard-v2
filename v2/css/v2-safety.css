@@ -24,6 +24,8 @@ button.fg-cam:hover { background: var(--v2-green); color: var(--v2-ink-on-accent
   font-size: var(--v2-fs-xs); font-weight: var(--v2-fw-semibold); white-space: nowrap;
 }
 .fg-cam-chip svg { width: 14px; height: 14px; }
+/* Truck page on a phone: the buttons go under the truck number instead of over it. */
+@media (max-width: 640px) { .fg-truck-head { flex-wrap: wrap; } }
 
 /* The safety flag under a card's pills (admin only) */
 .fg-safety-flag {

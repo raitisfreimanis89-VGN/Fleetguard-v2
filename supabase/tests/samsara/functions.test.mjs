@@ -299,3 +299,40 @@ test("poll: a stop from the feed can be sent like any other", async () => {
   assert.equal(toDriver().length, 3); assert.match(toDispatcher()[0].body, /Rolling stop, .*, Main Street, Testville, TX$/);
   assert.equal(db.safety_events[0].clip_url, "https://cloud.samsara.com/o/1/fleet/safety/x");
 });
+
+// ── truck miles ──
+const odo = (truck, miles, time, type = "obdOdometerMeters") => ({ id: "s-" + truck, name: truck, [type]: { time, value: Math.ceil(miles * 1609.344) } });
+const milesNow = () => db.truck_miles.map((r) => [r.vehicle_id, r.day, r.miles]);
+const nextHour = () => { db.samsara_config[0].miles_read_at = new Date(Date.now() - 3600_000).toISOString(); };
+test("miles: one line per truck and Chicago day, the last reading stays", async () => {
+  samsara.stats = [odo("10001", 324182, "2026-12-29T23:00:00Z"), odo("10002", 86168, "2026-12-30T03:00:00Z"), odo("99999", 5, "2026-12-29T23:00:00Z")];
+  assert.equal((await ask()).miles, 2);
+  assert.deepEqual(milesNow(), [["v1", "2026-12-29", 324182], ["v2", "2026-12-29", 86168]]);
+  nextHour(); samsara.stats = [odo("10001", 324240, "2026-12-30T00:10:00Z"), odo("10002", 86300, "2026-12-30T07:00:00Z")]; await ask();
+  assert.deepEqual(milesNow(), [["v1", "2026-12-29", 324240], ["v2", "2026-12-29", 86168], ["v2", "2026-12-30", 86300]]);
+});
+test("miles: the real reading of a truck comes out as on its dash", async () => {
+  samsara.stats = [{ id: "s", name: "10001", obdOdometerMeters: { time: "2026-12-29T22:00:00Z", value: 521720060 } }]; await ask();
+  assert.equal(db.truck_miles[0].miles, 324181);
+});
+test("miles: no reading, zero, GPS only or nonsense is left out", async () => {
+  const t = "2026-12-29T23:00:00Z";
+  samsara.stats = [{ id: "a", name: "10001" }, odo("10002", 0, t), odo("90001", 5000, t, "gpsOdometerMeters"), odo("90002", 99_999_999, t), { id: "b", name: "10001", obdOdometerMeters: { value: 5e7 } }];
+  assert.equal((await ask()).miles, 0); assert.equal(db.truck_miles.length, 0);
+});
+test("miles: read once an hour, not every 5 minutes", async () => {
+  const asked = () => samsara.asked.filter((a) => a.url.pathname === "/fleet/vehicles/stats").length;
+  await ask(); await ask(); assert.equal(asked(), 1);
+  nextHour(); await ask(); assert.equal(asked(), 2);
+});
+test("miles: a problem is named, tried again next round, and never stops the alerts", async () => {
+  samsara.deny = "/vehicles/stats"; samsara.pages = [[event("RollingStop")]];
+  const r = await ask(); assert.deepEqual([r.ok, r.added, r.miles], [true, 1, null]);
+  let s = await act("status"); assert.equal(s.pollError, null); assert.match(s.milesError, /Read Vehicle Statistics/); assert.equal(s.milesAt, null);
+  samsara.deny = null; samsara.stats = [odo("10001", 100, at(0))]; assert.equal((await ask()).miles, 1);
+  s = await act("status"); assert.equal(s.milesError, null); assert.ok(s.milesAt);
+});
+test("miles: still saved when an alert list fails", async () => {
+  samsara.deny = "speeding-intervals"; samsara.stats = [odo("10001", 100, at(0))];
+  assert.equal((await ask()).ok, false); assert.equal(db.truck_miles.length, 1);
+});

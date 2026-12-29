@@ -172,6 +172,7 @@ function todayDate(){ const p=today().split('-'); return new Date(+p[0],+p[1]-1,
 // DATA LAYER
 // ═══════════════════════════════════════════════════════
 let DRIVERS=[], VEHICLES=[], MAINTENANCE=[], BRAKE_TESTS=[], TYRE_RECORDS=[], DOT_INSPECTIONS=[], MILEAGE=[], SERVICE_RECORDS=[], INSPECTIONS=[], LINK_SENDS=[], SCHEDULES=[], GLOBAL_SCHED=[];
+let TRUCK_MILES=new Map();   // vehicle id -> newest odometer reading from Samsara (migration 037)
 // Flipped on by loadAll() once inspections carries the migration-011 repair
 // columns. Gates every part of the defect-repair feature.
 let REPAIRS_AVAILABLE=false;
@@ -244,7 +245,7 @@ function onNewTruckLadder(vehicleId){
 
 async function loadAll() {
   if (!sb) return;
-  const [d,v,m,b,t,dot,mil,svc,insp,vex,rep,ls,sch,gsch,ph,shp,cam,saf,dsn,srk] = await Promise.all([
+  const [d,v,m,b,t,dot,mil,svc,insp,vex,rep,ls,sch,gsch,ph,shp,cam,saf,dsn,srk,tmi] = await Promise.all([
     sb.from('drivers').select('id,name,on_vacation,created_at').order('created_at'),
     sb.from('vehicles').select('id,truck_number,trailer_number,assigned_driver_id,assigned_dispatcher,created_at').order('created_at'),
     sb.from('maintenance_records').select('id,vehicle_id,service_date,next_inspection_date,notes').order('created_at'),
@@ -295,6 +296,9 @@ async function loadAll() {
     // The safety log is admin only, the ranking on Reports is not (migration 022).
     // Admins already have the whole log above.
     isAdmin()?Promise.resolve({data:null,error:null}):sb.rpc('safety_ranking'),
+    // Odometers from Samsara, one row per truck. Guarded: without it the page
+    // shows what the driver last typed.
+    sb.from('truck_miles_now').select('vehicle_id,miles,read_at'),
   ]);
   // Guard: only overwrite each array if the query succeeded.
   // Supabase returns {data:null, error:{...}} on failure — never wipe live data with a failed response.
@@ -310,6 +314,7 @@ async function loadAll() {
   }
   if (!dot.error && dot.data) DOT_INSPECTIONS = dot.data.map(r=>({...r,vehicleId:r.vehicle_id,driverId:r.driver_id,inspectionDate:r.inspection_date}));
   if (!mil.error && mil.data) MILEAGE = mil.data.map(r=>({...r,vehicleId:r.vehicle_id,driverId:r.driver_id}));
+  if (!tmi.error && tmi.data) TRUCK_MILES = new Map(tmi.data.map(r=>[r.vehicle_id,r]));
   if (!svc.error && svc.data) SERVICE_RECORDS = svc.data.map(r=>({...r,vehicleId:r.vehicle_id,serviceDate:r.service_date}));
   // inspections table may not exist until migration 003 is applied — guarded like the rest
   if (!insp.error && insp.data) INSPECTIONS = insp.data.map(r=>({...r,vehicleId:r.vehicle_id,driverId:r.driver_id,truckNumber:r.truck_number,trailerNumber:r.trailer_number,submittedAt:r.submitted_at,durationSec:r.duration_sec,overallResult:r.overall_result,tyresFlagged:r.tyres_flagged,checksFailed:r.checks_failed}));
@@ -1288,6 +1293,19 @@ function daysBetween(a,b){if(a==null||b==null||a===''||b==='')return null;functi
 function fmtDate(s){if(!s)return'—';const p=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s));const o={day:'2-digit',month:'short',year:'numeric'};return p?new Date(+p[1],+p[2]-1,+p[3]).toLocaleDateString('en-GB',o):new Date(s).toLocaleDateString('en-GB',{...o,timeZone:FG_TZ});}
 function dispatcherNotice(){return`<div class="dispatcher-notice">👁 View only — contact an admin to make changes</div>`;}
 
+// A truck's miles: Samsara's reading, else what a driver last typed in a pre-trip.
+// Typed wins only when it is over a week newer, i.e. the truck left Samsara.
+function truckMiles(vid){
+  const typed=MILEAGE.filter(r=>r.vehicleId===vid&&r.mileage>0), t=typed[typed.length-1], prev=typed[typed.length-2], s=TRUCK_MILES.get(vid);
+  if(s&&!(t&&daysBetween(dayOf(s.read_at),t.date)>7)){
+    const w=fmtCSTDate(s.read_at);
+    return {miles:s.miles,typed:false,note:'from the truck (Samsara), '+w.date+' '+w.time+' CT'};
+  }
+  if(!t) return null;
+  return {miles:t.mileage,typed:true,note:'typed by the driver, '+fmtDate(t.date)
+    +(prev&&t.mileage<prev.mileage?'. Lower than the one before ('+Number(prev.mileage).toLocaleString('en-US')+'), check it':'')};
+}
+const milesText=m=>Number(m.miles).toLocaleString('en-US')+' mi'+(m.typed?' (typed)':'');
 function getVehicleStatus(vid){
   const brakes=BRAKE_TESTS.filter(b=>b.vehicleId===vid).sort((a,b)=>b.testDate.localeCompare(a.testDate));
   const tyres=TYRE_RECORDS.filter(t=>t.vehicleId===vid).sort((a,b)=>b.photoDate.localeCompare(a.photoDate));
@@ -2677,6 +2695,7 @@ function renderVehicles(){
   const _IC={
     truck:'<path d="M10 17h4V5H2v12h3"/><path d="M14 9h4l3 3v5h-2"/><circle cx="7.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/>',
     user:'<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+    gauge:'<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
     radio:'<path d="M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4"/><circle cx="12" cy="12" r="2"/>',
     plus:'<path d="M12 5v14M5 12h14"/>',
     pencil:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
@@ -2758,7 +2777,7 @@ function renderVehicles(){
     const s=getVehicleStatus(v.id);
     // In the shop overrides the roll-up: the checks keep their colours but are
     // faded, since nothing is due on a truck that is off the road.
-    const shop=inShop(v);
+    const shop=inShop(v), mi=truckMiles(v.id);
     const accent=shop?'v2-accent-blue':s.critical?'v2-accent-red':s.warning?'v2-accent-amber':'v2-accent-green';
     const statusTone=shop?'is-shop':s.critical?'is-crit':s.warning?'is-warn':'is-ok';
     const statusText=shop?'In shop &middot; day '+shopInfo(v).day:s.critical?'Critical':s.warning?'Warning':'OK';
@@ -2782,9 +2801,10 @@ function renderVehicles(){
             +cameraBadge(v)
             +'</span>':'')
         +'</div>'
-        +((driver||v.assignedDispatcher)?'<div class="v2-veh-people">'
+        +((driver||v.assignedDispatcher||mi)?'<div class="v2-veh-people">'
           +(driver?'<span class="v2-veh-person">'+_sv(_IC.user)+'<span>'+esc(driver.name)+'</span></span>':'')
           +(v.assignedDispatcher?'<span class="v2-veh-person">'+_sv(_IC.radio)+'<span>'+esc(v.assignedDispatcher)+'</span></span>':'')
+          +(mi?'<span class="v2-veh-person" title="'+esc(mi.note)+'">'+_sv(_IC.gauge)+'<span>'+milesText(mi)+'</span></span>':'')
           +'</div>':'')
         +'<div class="v2-pills">'
           +'<span class="v2-pill '+(s.brakeOverdue?'is-crit':s.brakeDueSoon?'is-warn':'is-ok')+'">Brakes '+(s.lastBrake?s.brakeDays+'d':'None')+'</span>'
@@ -3518,7 +3538,7 @@ function renderVehicleDetail(){
     +'<button class="v2-btn-ghost" type="button" onclick="navigate(\'vehicles\')">'+_sv(_IC.back,'2')+'Back to Vehicles</button></div>';
 
   const driver=DRIVERS.find(d=>d.id===v.assignedDriverId);
-  const s=getVehicleStatus(v.id);
+  const s=getVehicleStatus(v.id), mi=truckMiles(v.id);
   const maint=MAINTENANCE.filter(r=>r.vehicleId===v.id).sort((a,b)=>b.serviceDate.localeCompare(a.serviceDate));
   const brakes=BRAKE_TESTS.filter(r=>r.vehicleId===v.id).sort((a,b)=>b.testDate.localeCompare(a.testDate));
   const tyres=TYRE_RECORDS.filter(r=>r.vehicleId===v.id).sort((a,b)=>b.photoDate.localeCompare(a.photoDate));
@@ -3548,14 +3568,15 @@ function renderVehicleDetail(){
   let html='<div class="v2-region">';
 
   // ── Header ────────────────────────────────────────────────────────────────
-  html+='<div class="v2-page-head" style="display:flex;align-items:center;gap:var(--v2-s5);margin-bottom:var(--v2-s6)">'
+  html+='<div class="v2-page-head fg-truck-head" style="display:flex;align-items:center;gap:var(--v2-s5);margin-bottom:var(--v2-s6)">'
     +'<button class="v2-btn-ghost" type="button" onclick="navigate(\'vehicles\')">'+_sv(_IC.back,'2')+'Back</button>'
     +'<span style="display:flex;align-items:center;gap:var(--v2-s3);min-width:0">'
       +'<span class="v2-disp-avatar">'+esc(_ini(v.truckNumber)||'#')+'</span>'
       +'<span class="v2-disp-id"><span class="v2-disp-name">Truck #'+esc(v.truckNumber)+'</span>'
       +'<span class="v2-disp-meta">Trailer #'+esc(v.trailerNumber||'—')
         +(driver?' &middot; '+esc(driver.name):'')
-        +(v.assignedDispatcher?' &middot; '+esc(v.assignedDispatcher):'')+'</span></span>'
+        +(v.assignedDispatcher?' &middot; '+esc(v.assignedDispatcher):'')
+        +(mi?' &middot; <span title="'+esc(mi.note)+'">'+milesText(mi)+'</span>':'')+'</span></span>'
     +'</span>'
     +(hasCamera(v)?'<span class="fg-cam-chip" title="'+esc(cameraTitle(v))+'">'+_ssv(_SAFETY_IC.camera)+'Camera</span>':'')
     +(inShop(v)
@@ -3644,6 +3665,7 @@ function renderVehicleDetail(){
 
       html+=panel('v2-accent-amber',_IC.oil,'PM / oil change request',null,
         '<div style="padding:var(--v2-s5)">'
+        +(mi?'<p class="v2-rem-hint"><b>'+Number(mi.miles).toLocaleString('en-US')+' miles</b>, '+esc(mi.note)+'.</p>':'')
         +(v.assignedDriverId
           ? '<p class="v2-rem-hint">Texts '+(driver?esc(driver.name):'the driver')+' to route to any TA or Love&rsquo;s for an oil change and send the receipt back.</p>'
             +'<button class="v2-btn-primary" type="button" onclick="doSendPM(\''+v.assignedDriverId+'\',\''+v.id+'\',\''+esc(v.truckNumber)+'\')">'

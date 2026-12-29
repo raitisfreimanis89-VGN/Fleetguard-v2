@@ -190,7 +190,9 @@ const SAMSARA=(()=>{
     if(!s) return '<p class="fg-note">Checking the connection&hellip;</p>';
     if(!s.ok) return '<p class="fg-note">'+esc(s.error)+'</p>';
     if(s.lastPolledAt) return '<p class="fg-note">FleetGuard asks Samsara every 5 minutes. Last check: <b>'+dayOf(s.lastPolledAt)+' at '+timeOf(s.lastPolledAt)+'</b>'
-      +(s.pollError?'. <b>Problem:</b> '+esc(s.pollError):', all good.')+' Speeding is shown from <b>'+esc(s.minOver)+' mph over</b>.</p>'+unknownHTML(s);
+      +(s.pollError?'. <b>Problem:</b> '+esc(s.pollError):', all good.')+' Speeding is shown from <b>'+esc(s.minOver)+' mph over</b>.</p>'
+      +(s.milesAt||s.milesError?'<p class="fg-note">Truck miles are read about once an hour.'+(s.milesAt?' Last time: <b>'+dayOf(s.milesAt)+' at '+timeOf(s.milesAt)+'</b>.':'')
+        +(s.milesError?' <b>Problem:</b> '+esc(s.milesError):'')+'</p>':'')+unknownHTML(s);
     let h='<p class="fg-note">'+(s.lastReceivedAt?'Samsara last sent something on <b>'+dayOf(s.lastReceivedAt)+' at '+timeOf(s.lastReceivedAt)+'</b>.'
       :s.hasKey?'The key is made. Samsara has not sent anything yet.':'Not connected yet. Make a key, then paste it into the Samsara webhook.')
       +' Speeding is shown from <b>'+esc(s.minOver)+' mph over</b>.</p>';

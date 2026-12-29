@@ -218,6 +218,14 @@ export function badParts(parts: unknown, isTemplate = false): string | null {
 
 const CT = "America/Chicago";
 /** The day in Chicago, YYYY-MM-DD: the safety log is kept in Chicago dates. */
+/** One truck's odometer as the engine computer reports it. Rounded down, like the dash. */
+export function parseOdometer(v: unknown): { truck_number: string; miles: number; read_at: string } | null {
+  if (!isObj(v) || !isObj(v.obdOdometerMeters)) return null;
+  const truck_number = clip(v.name, 40), meters = num(v.obdOdometerMeters.value), read_at = isoTime(v.obdOdometerMeters.time);
+  const miles = meters === null ? 0 : Math.floor(meters / 1609.344);
+  return truck_number && read_at && miles >= 1 && miles <= 9_999_999 ? { truck_number, miles, read_at } : null;
+}
+
 export function chicagoDate(iso: string): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: CT, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
 }

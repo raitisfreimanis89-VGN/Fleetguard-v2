@@ -6,6 +6,9 @@
 // Speeding in the safety events is not used: it comes without a speed, and
 // Samsara's "light" there can be 17 mph over.
 //
+// About once an hour it also reads every truck's odometer into truck_miles.
+// A problem there never holds up the alerts.
+//
 // pg_cron calls it every 5 minutes (migration 035) with the header x-poll-key;
 // only that key's SHA-256 is stored where this function reads it.
 // SAMSARA_API_TOKEN is a read-only Samsara token limited to VGN's trucks.
@@ -13,7 +16,7 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { sha256Hex } from "../_shared/common.ts";
-import { chicagoDate, parseSafetyEvent, parseSpeedingTrip, STOP_LABELS, type SpeedingTrip, type Violation } from "../_shared/samsara.ts";
+import { chicagoDate, parseOdometer, parseSafetyEvent, parseSpeedingTrip, STOP_LABELS, type SpeedingTrip, type Violation } from "../_shared/samsara.ts";
 
 const svc = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SERVICE_ROLE_KEY")!);
 const HOUR = 60 * 60_000;
@@ -22,6 +25,7 @@ const HOUR = 60 * 60_000;
 const STOPS_BACK = 1 * HOUR, TRIPS_BACK = 12 * HOUR;
 const OLD_MS = 24 * HOUR;       // an old event that was only edited in Samsara is not a new violation
 const MAX_PAGES = 40;
+const MILES_EVERY = 55 * 60_000;
 
 const reply = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -67,6 +71,28 @@ async function readTrips(token: string, since: Date, to: Date): Promise<any[]> {
     }));
   }
   return trips;
+}
+
+/** Hourly odometers, one line per truck and day. Never throws: returns how many were saved, or null when it was not time yet or failed. */
+async function saveMiles(token: string, last: string | null, started: Date): Promise<number | null> {
+  if (last && started.getTime() - Date.parse(last) < MILES_EVERY) return null;
+  const note = (row: Record<string, unknown>) => svc.from("samsara_config").update(row).eq("id", 1);
+  try {
+    const read = (await readAll(token, "/fleet/vehicles/stats", "Read Vehicle Statistics", { types: "obdOdometerMeters" })).map(parseOdometer).filter((r) => r !== null);
+    const trucks = await svc.from("vehicles").select("id, truck_number").in("truck_number", read.map((r) => r.truck_number));
+    check(trucks.error, "truck lookup");
+    const rows = trucks.data!.map((t: any) => {
+      const { miles, read_at } = read.find((r) => r.truck_number === t.truck_number)!;
+      return { vehicle_id: t.id, day: chicagoDate(read_at), miles, read_at };
+    });
+    if (rows.length) check((await svc.from("truck_miles").upsert(rows, { onConflict: "vehicle_id,day" })).error, "miles save");
+    await note({ miles_read_at: started.toISOString(), miles_error: null });
+    return rows.length;
+  } catch (e) {
+    console.error("samsara-poll miles:", (e as Error).message);
+    await note({ miles_error: e instanceof SamsaraError ? e.message : "FleetGuard could not save the miles." });
+    return null;
+  }
 }
 
 type Stop = { row: Violation; raw: unknown };
@@ -134,7 +160,7 @@ async function store(stops: Stop[], trips: SpeedingTrip[]): Promise<{ added: num
 serve(async (req) => {
   if (req.method !== "POST") return reply({ error: "Method not allowed" }, 405);
   const { data: cfg, error: cfgErr } = await svc.from("samsara_config")
-    .select("poll_key_hash, polled_to, min_over_mph, org_id").eq("id", 1).maybeSingle();
+    .select("poll_key_hash, polled_to, min_over_mph, org_id, miles_read_at").eq("id", 1).maybeSingle();
   if (cfgErr) { console.error("config read failed:", cfgErr.message); return reply({ error: "Try again" }, 500); }
   const key = req.headers.get("x-poll-key") ?? "";
   if (!cfg?.poll_key_hash || !key || (await sha256Hex(key)) !== cfg.poll_key_hash) return reply({ error: "Unauthorized" }, 401);
@@ -147,7 +173,7 @@ serve(async (req) => {
     const since = cfg.polled_to ? new Date(cfg.polled_to) : started;
     const recent = (r: Violation) => Date.parse(r.occurred_at) >= since.getTime() - OLD_MS;
     // If one list fails, the other is still saved, but the round counts as failed and is repeated.
-    const [events, speeding] = await Promise.allSettled([readStops(token, since, started), readTrips(token, since, started)]);
+    const [events, speeding, miles] = await Promise.allSettled([readStops(token, since, started), readTrips(token, since, started), saveMiles(token, cfg.miles_read_at, started)]);
 
     const stops: Stop[] = [], trips: SpeedingTrip[] = [];
     if (events.status === "fulfilled") for (const raw of events.value) {
@@ -163,7 +189,7 @@ serve(async (req) => {
     if (failed) throw failed.reason;
     // Only a complete round moves the start of the next one.
     await note({ polled_to: started.toISOString(), last_poll_error: null, ...(unknown ? { last_unknown_truck: unknown } : {}) });
-    return reply({ ok: true, stops: stops.length, trips: trips.length, added, joined });
+    return reply({ ok: true, stops: stops.length, trips: trips.length, added, joined, miles: miles.status === "fulfilled" ? miles.value : null });
   } catch (e) {
     const msg = e instanceof SamsaraError ? e.message : "FleetGuard could not save the alerts.";
     console.error("samsara-poll:", (e as Error).message);

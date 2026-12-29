@@ -20,7 +20,7 @@ const DEFAULTS = {
 
 export function reset() {
   texts.length = 0; bot.fail = null; background = [];
-  Object.assign(samsara, { pages: [[]], trips: [], trucks: [{ id: "s1" }], status: 200, deny: null, asked: [], token: "tok" });
+  Object.assign(samsara, { pages: [[]], trips: [], stats: [], trucks: [{ id: "s1" }], status: 200, deny: null, asked: [], token: "tok" });
   for (const k of Object.keys(db)) delete db[k];
   Object.assign(db, {
     profiles: [{ id: "admin", role: "admin", banned_at: null }, { id: "disp", role: "dispatcher", banned_at: null }, { id: "banned", role: "admin", banned_at: "2026-01-01" }],
@@ -29,16 +29,19 @@ export function reset() {
     dispatcher_phones: [{ dispatcher_name: "Dana", phone_number: "+15550100009", sms_hold: false }],
     vehicles: [{ id: "v1", truck_number: "10001", assigned_driver_id: "d1", assigned_dispatcher: "Dana" }, { id: "v2", truck_number: "10002", assigned_driver_id: "d2", assigned_dispatcher: "Nobody" }, { id: "v3", truck_number: "90001", assigned_driver_id: null }, { id: "v4", truck_number: "90002", assigned_driver_id: "d3" }],
     samsara_config: [{ id: 1, key_hash: null, key_created_at: null, min_over_mph: 15, alert_kinds: {}, last_received_at: null, last_event_type: null, last_unknown_truck: null,
-      org_id: "1", poll_key_hash: POLL_HASH, polled_to: null, last_polled_at: null, last_poll_error: null }],
+      miles_read_at: null, miles_error: null, org_id: "1", poll_key_hash: POLL_HASH, polled_to: null, last_polled_at: null, last_poll_error: null }],
     safety_text_templates: ["speeding", "rolling_stop", "red_light"].map((kind) => ({ kind, approved_at: null, approved_by_email: null, parts: [
       kind === "speeding" ? "{name}, we received a high-severity Samsara speeding alert: {speed} mph in a {limit} mph zone{place} on {when}." : "{name}, we just received a critical Samsara alert for running a " + (kind === "red_light" ? "red light" : "stop sign") + "{place} on {when}.",
       "Slow down and drive safe. This has been logged in your safety file.", 'We want you home safe. Please reply "OK" once parked to confirm you received this.'] })),
-    samsara_inbox: [], safety_events: [], sms_notifications: [],
+    samsara_inbox: [], safety_events: [], sms_notifications: [], truck_miles: [], mileage_records: [],
   });
 }
 
 // Just enough of the supabase-js query builder for these two functions and the page.
 export function query(table) {
+  if (table === "truck_miles_now") {          // the view: newest day of each truck
+    db.truck_miles_now = db.truck_miles.filter((r) => !db.truck_miles.some((x) => x.vehicle_id === r.vehicle_id && x.day > r.day));
+  }
   const q = { op: "select", filters: [], opts: {} };
   const val = (s) => (s === "null" ? null : s);
   const cond = (s) => {                       // one PostgREST condition: col.op.value
@@ -55,7 +58,13 @@ export function query(table) {
     const add = (r) => { const n = { id: randomUUID(), ...(DEFAULTS[table]?.() ?? {}), ...structuredClone(r) }; rows.push(n); return n; };
     let out;
     if (q.op === "insert") out = [add(q.row)];
-    else if (q.op === "upsert") out = rows.some((r) => r[q.opts.onConflict] === q.row[q.opts.onConflict]) ? [] : [add(q.row)];
+    else if (q.op === "upsert") {
+      const cols = q.opts.onConflict.split(",");
+      out = [q.row].flat().flatMap((n) => {
+        const old = rows.find((r) => cols.every((c) => r[c] === n[c]));
+        return !old ? [add(n)] : q.opts.ignoreDuplicates ? [] : [Object.assign(old, structuredClone(n))];
+      });
+    }
     else {
       out = rows.filter((r) => q.filters.every((f) => f(r)));
       if (q.op === "update") out.forEach((r) => Object.assign(r, structuredClone(q.row)));
@@ -99,7 +108,7 @@ globalThis.fetch = async (url, init) => {
     if (samsara.status === "timeout") throw new Error("timeout");
     if (samsara.status !== 200) return new Response('{"message":"no"}', { status: samsara.status });
     if (samsara.deny && u.pathname.includes(samsara.deny)) return new Response('{"message":"no"}', { status: 403 });
-    const pages = u.pathname === "/safety-events/stream" ? samsara.pages : u.pathname === "/fleet/vehicles" ? [samsara.trucks] : [samsara.trips];
+    const pages = u.pathname === "/safety-events/stream" ? samsara.pages : u.pathname === "/fleet/vehicles" ? [samsara.trucks] : u.pathname === "/fleet/vehicles/stats" ? [samsara.stats] : [samsara.trips];
     return Response.json({ data: pages[n] ?? [], pagination: { endCursor: String(n + 1), hasNextPage: n + 1 < pages.length } });
   }
   if (!String(url).startsWith("http://bot.test")) return realFetch(url, init);
