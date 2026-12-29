@@ -401,7 +401,7 @@ textarea{resize:vertical;min-height:64px}
         <div class="muted" id="done-meta"></div>
         <div style="height:22px"></div>
         <div class="card" style="text-align:left"><div class="card-b" id="done-detail"></div></div>
-        <button class="btn btn-ghost" style="margin-top:6px" onclick="restart()">Start another inspection</button>
+        <button class="btn btn-ghost" id="done-again" style="margin-top:6px" onclick="restart()">Start another inspection</button>
       </div>
     </section>
 
@@ -468,10 +468,34 @@ function loadDraft(){
   try{
     const raw=localStorage.getItem(DRAFT_KEY); if(!raw) return false;
     const d=JSON.parse(raw); if(!d||!d.state) return false;
+    if(draftStale(d.state)){ localStorage.removeItem(DRAFT_KEY); freshState(d.state.phone); return false; }
     state=Object.assign(blankState(),d.state);
     authed=!!d.authed; step=d.step||0; startTs=state.startTs||null;
     return true;
   }catch(e){ return false; }
+}
+
+/* A pre-trip is about the truck as it is now, so an unfinished one is only
+   good for 12 hours (the same as a sign-in). Drafts used to live forever, and
+   one is left behind whenever a driver closes the page before the reply to
+   Submit arrives. The next sign-in, days later, opened that old report already
+   filled in: same photos, same id. The server saw an id it already had,
+   answered "ok", and saved nothing, while the phone said "submitted".
+
+   Seen 22 Dec 2026: truck 35006 submitted at 07:57 and the office got nothing;
+   the phone had sent the 9 Dec report again. */
+const DRAFT_MAX_MS=12*3600*1000;
+function draftStale(s){ return !!(s&&s.startTs&&Date.now()-s.startTs>DRAFT_MAX_MS); }
+// Empty the form but keep the phone number, so signing in stays quick.
+function freshState(phone){ state=blankState(); state.phone=phone||''; startTs=null; sigHas=false; }
+// Begin a new pre-trip without asking for another code while the sign-in lasts.
+function startNew(){
+  if(!tokenLive(driverToken)){ restart(); return; }
+  const truck=new URLSearchParams(location.search).get('v')||state.truck, trailer=state.trailer;
+  localStorage.removeItem(DRAFT_KEY); freshState(state.phone);
+  state.truck=truck; state.trailer=trailer;
+  $('truck').value=truck; $('trailer').value=trailer||'';
+  show(1);
 }
 
 /* ════════════════════════════════════════════════════════════════
@@ -616,6 +640,8 @@ async function checkOtpComplete(boxes){
   if(res.ok && res.token){
     authed=true; setToken(res.token); clearInterval(rtTimer);
     toast('Signed in ✓','success');
+    // The page can sit open in the background for days without reloading.
+    if(draftStale(state)){ freshState(state.phone); toast('Your last pre-trip was too old, so this is a new one','info'); }
     // A report saved under an earlier, now-expired sign-in can go out with this
     // one if it is the same driver -- see tokenFor().
     queueFlush();
@@ -947,9 +973,10 @@ function validateReview(){
 }
 function localRef(){ return 'FG-INSP-'+(state.inspectionId?state.inspectionId.replace(/-/g,'').slice(0,6).toUpperCase():String(Math.floor(1000+Math.random()*9000))); }
 async function submitInspection(){
+  if(draftStale(state)){ toast('This pre-trip is over 12 hours old. Please do a new one','danger'); startNew(); return; }
   if(!validateReview()){ toast('Add mileage and signature','danger'); return; }
   ensureTimer(); state.durationSec=elapsedSec();
-  const dock=$('dock'); const btn=dock.querySelector('.btn-primary'); btn.disabled=true; btn.textContent= (online&&navigator.onLine)?'Submitting…':'Queuing…';
+  const dock=$('dock'); const btn=dock.querySelector('.btn-primary'); btn.disabled=true; btn.textContent= (online&&navigator.onLine)?'Sending… stay on this page':'Queuing…';
   const payload=buildPayload();
   if(!online || !navigator.onLine){
     queuePush(payload,driverToken); finishDone({queued:true,ref:localRef()});
@@ -957,7 +984,7 @@ async function submitInspection(){
   }
   try{
     const res=await Api.submit(payload,driverToken);
-    finishDone({queued:false,ref:res.ref});
+    finishDone({queued:false,ref:res.ref,earlier:res.duplicate?(res.submittedAt||true):null});
   }catch(e){
     if(e&&e.name==='TypeError'){                  // network failure → queue, sync later
       queuePush(payload,driverToken); finishDone({queued:true,ref:localRef()});
@@ -974,25 +1001,32 @@ async function submitInspection(){
 // Which report the done screen is showing, so it can flip to "submitted" if
 // that report finishes uploading while the screen is still open.
 let doneShownId=null, doneQueued=false;
-function finishDone({queued,ref}){
+function finishDone({queued,ref,earlier}){
   localStorage.removeItem(DRAFT_KEY);
   doneShownId=state.inspectionId; doneQueued=!!queued;
   const badge=$('done-badge'); const tt=tyreTally(), fc=failedChecks();
   if(queued){ badge.className='done-badge queued'; badge.textContent='📥'; $('done-title').textContent='Saved — not sent yet';
     $('done-sub').textContent='It didn’t reach the office: no connection. Keep this page open and it sends by itself when you have signal, or open this link again later.'; }
+  else if(earlier){ badge.className='done-badge queued'; badge.textContent='📄'; $('done-title').textContent='Already sent earlier';
+    $('done-sub').textContent='The office already has this one'+(earlierAt(earlier)?', sent '+earlierAt(earlier):'')+'. Nothing new was sent just now. If you are checking the truck again, start a new pre-trip.'; }
   else{ badge.className='done-badge'; badge.textContent='✅'; $('done-title').textContent='Inspection submitted';
     $('done-sub').textContent='Your pre-trip is on file. Dispatch can see it now.'; }
+  const again=$('done-again');
+  again.textContent=earlier?'Start a new pre-trip':'Start another inspection'; again.onclick=earlier?startNew:restart;
+  again.className=earlier?'btn btn-primary':'btn btn-ghost';
   $('done-ref').textContent=ref;
-  $('done-meta').textContent='Truck #'+state.truck+' · '+fmtDuration(state.durationSec)+' · '+new Date().toLocaleTimeString();
+  $('done-meta').textContent='Truck #'+state.truck+(earlier?'':' · '+fmtDuration(state.durationSec)+' · '+new Date().toLocaleTimeString());
   $('done-detail').innerHTML=
      row('Reference',esc(ref))
     +row('Tyres flagged',(tt.fail+tt.lowP)||'0')
     +row('Checks failed',fc.length||'0')
     +row('Photos',photoCount())
-    +row('Confirmation','<span id="done-confirm">'+(queued?'⏳ Texted once it sends':'📩 Text on its way')+'</span>');
+    +row('Confirmation','<span id="done-confirm">'+(queued?'⏳ Texted once it sends':earlier?'Sent before':'📩 Text on its way')+'</span>');
   show(5);
-  toast(queued?'Saved on this phone — not sent yet':'Submitted ✓', queued?'warning':'success');
+  toast(queued?'Saved on this phone — not sent yet':earlier?'This one was already sent':'Submitted ✓', queued||earlier?'warning':'success');
 }
+// "Dec 9, 11:50 AM" on the driver's own clock, or '' if the time is unknown.
+function earlierAt(t){ const d=new Date(t); return t===true||isNaN(d)?'':d.toLocaleString('en-US', {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}); }
 
 /* ── offline queue ───────────────────────────────────────────────────────────
    A report that could not be sent is kept on this phone and retried. Three
@@ -1138,6 +1172,7 @@ function boot(){
     show(Math.min(step,4));
   }else{
     authed=false; $('phone').value=state.phone||'';
+    $('send-otp').disabled=digits(state.phone).length!==10;   // number already filled in: let them tap Send code
     show(0);
   }
 }

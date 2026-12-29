@@ -63,8 +63,13 @@ serve(async (req) => {
   }
 
   // Idempotency: if already saved, return the existing ref (offline-retry safe).
-  const { data: existing } = await sb.from("inspections").select("ref").eq("id", inspectionId).maybeSingle();
-  if (existing) return json({ ok: true, ref: existing.ref });
+  // Say so, with the date: the portal must not show "submitted" for a report
+  // that was saved earlier and is only being sent again.
+  const { data: existing } = await sb.from("inspections").select("ref, submitted_at").eq("id", inspectionId).maybeSingle();
+  if (existing) {
+    console.warn(`driver-inspection: ${existing.ref} was already saved ${existing.submitted_at}; nothing new stored for driver ${driverId}.`);
+    return json({ ok: true, ref: existing.ref, duplicate: true, submittedAt: existing.submitted_at });
+  }
 
   // Resolve vehicle (prefer explicit id, else by truck number).
   let vehicleId: string | null = b.vehicleId ?? null;
@@ -166,30 +171,35 @@ serve(async (req) => {
     }
   } catch { /* non-fatal */ }
 
-  // Confirmation SMS (best-effort).
-  try {
-    const { data: ph } = await sb.from("driver_phones").select("phone_number, sms_hold").eq("driver_id", driverId).maybeSingle();
-    if (ph?.phone_number && !ph.sms_hold) {
-      const msg = `FleetGuard: pre-trip received for Truck #${b.truckNumber ?? "-"} (Ref ${ref}).`
-        + (overall !== "roadworthy" ? " Defects noted - dispatch has been alerted." : " All good - drive safe.");
-      await fetch(`${GV_SERVICE_URL}/send`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-api-key": GV_SECRET },
-        body: JSON.stringify({ to: ph.phone_number, body: msg }),
-        signal: AbortSignal.timeout(60_000),
-      }).catch(() => {});
-    }
-  } catch { /* non-fatal */ }
+  // Both texts go out after the reply. The bot takes 25-60 s per text, and the
+  // driver used to wait on "Submitting" for all of it; closing the page then
+  // left a finished report on the phone as an unfinished draft.
+  bgRun((async () => {
+    // Confirmation SMS (best-effort).
+    try {
+      const { data: ph } = await sb.from("driver_phones").select("phone_number, sms_hold").eq("driver_id", driverId).maybeSingle();
+      if (ph?.phone_number && !ph.sms_hold) {
+        const msg = `FleetGuard: pre-trip received for Truck #${b.truckNumber ?? "-"} (Ref ${ref}).`
+          + (overall !== "roadworthy" ? " Defects noted - dispatch has been alerted." : " All good - drive safe.");
+        await fetch(`${GV_SERVICE_URL}/send`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-api-key": GV_SECRET },
+          body: JSON.stringify({ to: ph.phone_number, body: msg }),
+          signal: AbortSignal.timeout(60_000),
+        }).catch(() => {});
+      }
+    } catch { /* non-fatal */ }
 
-  // Alert the assigned dispatcher that the pre-trip is in (background; never blocks the driver).
-  try {
-    const { data: dr } = await sb.from("drivers").select("name").eq("id", driverId).maybeSingle();
-    const who = dr?.name ?? "Driver";
-    const result = overall === "defect" ? "Defect" : overall === "minor" ? "Minor" : "Roadworthy";
-    const flags = overall === "roadworthy" ? "no flags"
-      : `${tyresFlagged} tyre${tyresFlagged === 1 ? "" : "s"} flagged, ${checksFailed} check${checksFailed === 1 ? "" : "s"} failed`;
-    bgRun(notifyDispatcher(sb, vehicleId, `FleetGuard - ${who} (Truck #${b.truckNumber ?? "-"}) completed pre-trip. Result: ${result} (${flags}).`));
-  } catch { /* non-fatal */ }
+    // Alert the assigned dispatcher that the pre-trip is in.
+    try {
+      const { data: dr } = await sb.from("drivers").select("name").eq("id", driverId).maybeSingle();
+      const who = dr?.name ?? "Driver";
+      const result = overall === "defect" ? "Defect" : overall === "minor" ? "Minor" : "Roadworthy";
+      const flags = overall === "roadworthy" ? "no flags"
+        : `${tyresFlagged} tyre${tyresFlagged === 1 ? "" : "s"} flagged, ${checksFailed} check${checksFailed === 1 ? "" : "s"} failed`;
+      await notifyDispatcher(sb, vehicleId, `FleetGuard - ${who} (Truck #${b.truckNumber ?? "-"}) completed pre-trip. Result: ${result} (${flags}).`);
+    } catch { /* non-fatal */ }
+  })());
 
   return json({ ok: true, ref });
 });
