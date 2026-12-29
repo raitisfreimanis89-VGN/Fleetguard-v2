@@ -96,6 +96,8 @@ async function send(b: any, admin: { id: string; email: string | null }): Promis
 
   const { data: row } = await svc.from("samsara_inbox").select("*").eq("id", b.id).maybeSingle();
   if (!row) return fail("This alert is gone. Refresh the page.", 404);
+  // A worse speeding can join a waiting alert (samsara-poll): the text must match what is logged.
+  if (b.seen && Date.parse(b.seen) !== Date.parse(row.occurred_at)) return fail("A worse one just came in for this driver. Refresh the page and look again.", 409);
   if (!TEXT_KINDS.includes(row.kind)) return fail("Pick what happened first.");
   if (!row.driver_id) return fail("No driver on this truck in FleetGuard.");
   const [{ data: tpl }, { data: drv }, { data: ph }] = await Promise.all([
@@ -114,7 +116,7 @@ async function send(b: any, admin: { id: string; email: string | null }): Promis
   const text = already ? [...row.message_parts.slice(0, already), ...parts!.slice(already)] : parts!;
   const { data: claimed, error } = await svc.from("samsara_inbox")
     .update({ status: "sending", message_parts: text, place: row.place ?? typedPlace(b.place), last_error: null, handled_by: admin.id, handled_by_email: admin.email, handled_at: now() })
-    .eq("id", row.id)
+    .eq("id", row.id).eq("occurred_at", row.occurred_at)
     .or(stillOpen())
     .select("*");
   if (error) return fail(error.message, 500);

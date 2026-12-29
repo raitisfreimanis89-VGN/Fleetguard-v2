@@ -188,62 +188,105 @@ test("speeding from 10 over: kept, 10 to 14 is major, 15 and up is critical", as
 });
 
 // ── samsara-poll: FleetGuard asks Samsara ──
-const ask = (k = POLL_KEY) => post(poll, {}, k ? { "x-poll-key": k } : {});
-const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+const pollNow = (k = POLL_KEY) => post(poll, {}, k ? { "x-poll-key": k } : {});
+// Every round starts from the same noon, with VGN's 10 mph limit.
+const ask = (k) => { Object.assign(db.samsara_config[0], { min_over_mph: 10, polled_to: at(0) }); return pollNow(k); };
+// Noon in Chicago today or yesterday, so "the same day" never depends on when the test runs.
+const noon = (() => { const d = new Date(Date.now() - 24 * 3600_000).toISOString().slice(0, 10); return Date.parse(d + "T18:00:00Z"); })();
+const at = (min) => new Date(noon + min * 60_000).toISOString();
 let n = 0;
-const event = (label, truck = "10001", o = {}) => ({ id: "ev-" + ++n, startMs: ago(10), createdAtTime: ago(8), updatedAtTime: ago(8), eventState: "needsReview",
-  asset: { id: "s-" + truck, name: truck, type: "vehicle" }, behaviorLabels: [{ label, source: "automated" }],
-  location: { latitude: 1, longitude: 2, headingDegrees: 0, address: { streetNumber: "12", street: "Main Street", city: "Testville", state: "TX" } },
-  inboxEventUrl: "https://cloud.samsara.com/o/1/fleet/safety/x", ...o });
-const speed = (max, limit) => ({ speedingMetadata: { maxSpeedKilometersPerHour: max, postedSpeedLimitKilometersPerHour: limit } });
+const place = (street) => ({ latitude: 1, longitude: 2, address: { streetNumber: "12", street, city: "Testville", neighborhood: "", state: "TX" } });
+const event = (label, truck = "10001", o = {}) => ({ id: "ev-" + ++n, startMs: at(0), createdAtTime: at(2), updatedAtTime: at(2), eventState: "needsReview",
+  asset: { id: "s-" + truck, name: truck }, behaviorLabels: [{ label, source: "SYSTEM" }], location: place("Main Street"), inboxEventUrl: "https://cloud.samsara.com/o/1/fleet/safety/x", ...o });
+// over: [minute, km/h, limit km/h, street]
+const trip = (truck, start, ...over) => ({ asset: { id: "9" + truck, name: truck }, tripStartTime: at(start), updatedAtTime: at(start + 60),
+  intervals: over.map(([m, max, lim, street = "I 40;US 93", o = {}]) => ({ startTime: at(m), endTime: at(m + 1), isDismissed: false, severityLevel: "light", maxSpeedKilometersPerHour: max, postedSpeedLimitKilometersPerHour: lim, location: place(street), ...o })) });
+const boxes = () => db.samsara_inbox.map((x) => [x.truck_number, x.speed_mph, x.limit_mph, x.over_mph, x.times, x.status]);
 
 test("poll: refused without the right key", async () => {
-  for (const k of [null, "wrong"]) assert.equal((await ask(k)).status, 401);
-  db.samsara_config[0].poll_key_hash = null; assert.equal((await ask()).status, 401);
+  for (const k of [null, "wrong"]) assert.equal((await pollNow(k)).status, 401);
+  db.samsara_config[0].poll_key_hash = null; assert.equal((await pollNow()).status, 401);
   assert.equal(samsara.asked.length, 0);
 });
-test("poll: violations land in the box with driver, place and speed; nobody is texted", async () => {
-  db.samsara_config[0].min_over_mph = 10;
-  samsara.pages = [[event("RollingStop"), event("SevereSpeeding", "10002", speed(121, 97))], [event("RanRedLight"), event("ModerateSpeeding", "10001", speed(116, 105))]];
-  const r = await ask();
-  assert.deepEqual([r.ok, r.events, r.added], [true, 4, 3]);                                   // 72 in a 65 is not kept
-  assert.deepEqual(db.samsara_inbox.map((x) => [x.kind, x.driver_id, x.speed_mph, x.limit_mph, x.over_mph, x.place]), [
-    ["rolling_stop", "d1", null, null, null, "Main Street, Testville, TX"], ["speeding", "d2", 75, 60, 15, "Main Street, Testville, TX"], ["red_light", "d1", null, null, null, "Main Street, Testville, TX"]]);
-  assert.equal(samsara.asked[0].auth, "Bearer tok"); assert.equal(samsara.asked[0].url.search.includes("tok"), false);
+test("poll: stops land in the box with driver, place and link; nobody is texted", async () => {
+  samsara.pages = [[event("RollingStop")], [event("RanRedLight", "10002"), event("LightSpeeding")]];
+  assert.equal((await ask()).added, 2);
+  assert.deepEqual(db.samsara_inbox.map((x) => [x.kind, x.driver_id, x.place, x.incident_url]), [
+    ["rolling_stop", "d1", "Main Street, Testville, TX", "https://cloud.samsara.com/o/1/fleet/safety/x"], ["red_light", "d2", "Main Street, Testville, TX", "https://cloud.samsara.com/o/1/fleet/safety/x"]]);
+  for (const a of samsara.asked) { assert.equal(a.auth, "Bearer tok"); assert.equal(a.url.search.includes("tok"), false); }
   assert.equal(texts.length, 0); assert.equal(db.safety_events.length, 0);
 });
-test("poll: the same event twice is one alert, also after it was skipped", async () => {
+test("poll: speeding is judged by mph, not by Samsara's label; the worst of the trip is shown", async () => {
+  samsara.trips = [trip("10001", 0, [5, 121, 105], [10, 120.99, 96.56], [20, 100.006, 72.42, "Main Street"], [30, 119, 96.56]),   // 10, 15, 17, 14 over
+    trip("10002", 0, [5, 119, 105]), trip("90001", 0), trip("90002", 0, [5, 130, 96.56, "I 40", { isDismissed: true }])];                 // 9 over, none, dismissed
+  await ask();
+  assert.deepEqual(boxes(), [["10001", 62, 45, 17, 4, "new"]]);
+  const r = db.samsara_inbox[0];
+  assert.deepEqual([r.driver_id, r.place, r.occurred_at], ["d1", "Main Street, Testville, TX", at(20)]);
+  assert.equal(r.incident_url, "https://cloud.samsara.com/o/1/fleet/reports/safety/speeding/devices/910001/trip/" + Date.parse(at(20)));
+});
+test("poll: later trips of the day join the waiting alert, once each", async () => {
+  const a = trip("10001", 0, [5, 121, 96.56]), b = trip("10001", 90, [95, 129, 96.56], [99, 113, 96.56]), c = trip("10001", 200, [205, 113, 96.56]);
+  samsara.trips = [a]; await ask(); await ask();
+  assert.deepEqual(boxes(), [["10001", 75, 60, 15, 1, "new"]]);
+  samsara.trips = [a, b, c]; assert.deepEqual([(await ask()).joined, (await ask()).joined], [2, 0]);
+  assert.deepEqual(boxes(), [["10001", 80, 60, 20, 4, "new"]]);
+  assert.equal(db.samsara_inbox[0].occurred_at, at(95));
+  await act("log_only", { id: db.samsara_inbox[0].id });
+  assert.match(db.safety_events[0].description, /80 mph in a 60 mph zone \(\+20\)\nSpeeding 4 times that day/);
+});
+test("poll: another truck, another day, or an alert already handled starts a new one", async () => {
+  const a = trip("10001", 0, [5, 121, 96.56]);
+  samsara.trips = [a, trip("10002", 0, [5, 121, 96.56]), trip("10001", -24 * 60 + 30, [-24 * 60 + 35, 121, 96.56])];
+  await ask();
+  assert.equal(db.samsara_inbox.length, 3);
+  await act("skip", { id: db.samsara_inbox[0].id });
+  samsara.trips = [a, trip("10001", 90, [95, 113, 96.56])]; await ask(); await ask();
+  assert.deepEqual(boxes().at(-1), ["10001", 70, 60, 10, 1, "new"]);
+  assert.equal(db.samsara_inbox.length, 4);
+});
+test("send: refused when a worse speeding joined after the page was opened", async () => {
+  await approve("speeding"); samsara.trips = [trip("10001", 0, [5, 121, 96.56])]; await ask();
+  const { id, occurred_at: seen } = db.samsara_inbox[0];
+  samsara.trips.push(trip("10001", 90, [95, 135, 96.56])); await ask();
+  assert.match((await act("send", { id, parts: P, seen })).error, /worse one/); await settle(); assert.equal(texts.length, 0);
+  assert.equal((await act("send", { id, parts: P, seen: at(95) })).ok, true); await settle();
+  assert.match(toDispatcher()[0].body, /Speeding 84 in a 60/);
+});
+test("poll: the same stop twice is one alert, also after it was skipped", async () => {
   samsara.pages = [[event("RollingStop")]];
   await ask(); assert.equal((await ask()).added, 0);
   await act("skip", { id: db.samsara_inbox[0].id }); await ask();
   assert.deepEqual(db.samsara_inbox.map((x) => x.status), ["skipped"]);
 });
-test("poll: a higher top speed updates a waiting alert, never a handled one", async () => {
-  const e = event("HeavySpeeding", "10001", speed(121, 97)); samsara.pages = [[e]]; await ask();
-  Object.assign(e, speed(129, 97)); await ask(); assert.equal(db.samsara_inbox[0].over_mph, 20);
-  await act("log_only", { id: db.samsara_inbox[0].id });
-  Object.assign(e, speed(140, 97)); await ask();
-  assert.equal(db.samsara_inbox[0].over_mph, 20); assert.equal(db.samsara_inbox.length, 1);
-});
 test("poll: dismissed, old and foreign events are left out; a truck without a driver is kept", async () => {
-  samsara.pages = [[event("RollingStop", "10001", { eventState: "dismissed" }), event("RollingStop", "10001", { startMs: ago(60 * 30) }), event("RollingStop", "99999"), event("RollingStop", "90001"), event("SevereSpeeding")]];
-  const r = await ask();
-  assert.deepEqual([r.added, r.noSpeed], [1, 1]);
+  samsara.pages = [[event("RollingStop", "10001", { eventState: "dismissed" }), event("RollingStop", "10001", { startMs: at(-60 * 30) }), event("RollingStop", "99999"), event("RollingStop", "90001")]];
+  assert.equal((await ask()).added, 1);
   assert.deepEqual([db.samsara_inbox[0].vehicle_id, db.samsara_inbox[0].driver_id], ["v3", null]);
   assert.equal((await act("status")).unknownTruck, "99999");
 });
 test("poll: a failed round is reported and repeated from the same point", async () => {
-  await ask(); const to = db.samsara_config[0].polled_to; assert.ok(to);
-  for (const [status, words] of [[401, /did not accept/], [403, /Read Safety Events/], [500, /HTTP 500/], ["timeout", /did not answer/]]) {
-    samsara.status = status; const r = await ask();
+  await pollNow(); const to = db.samsara_config[0].polled_to; assert.ok(to);
+  for (const [status, words] of [[401, /did not accept/], [403, /needs the permission Read/], [500, /HTTP 500/], ["timeout", /did not answer/]]) {
+    samsara.status = status; const r = await pollNow();
     assert.equal(r.ok, false); assert.match((await act("status")).pollError, words); assert.equal(db.samsara_config[0].polled_to, to);
   }
-  samsara.status = 200; samsara.token = ""; assert.match((await ask()).error, /not saved yet/);
-  samsara.token = "tok"; await ask(); assert.equal((await act("status")).pollError, null);
-  const u = samsara.asked.at(-1).url.searchParams;
-  assert.equal(Date.parse(to) - Date.parse(u.get("startTime")), 60 * 60_000);                  // an hour of overlap
+  samsara.status = 200; samsara.token = ""; assert.match((await pollNow()).error, /not saved yet/);
+  samsara.token = "tok"; samsara.asked = []; await pollNow(); assert.equal((await act("status")).pollError, null);
+  const back = (p) => (Date.parse(to) - Date.parse(samsara.asked.find((a) => a.url.pathname === p).url.searchParams.get("startTime"))) / 3600_000;
+  assert.deepEqual([back("/safety-events/stream"), back("/speeding-intervals/stream")], [1, 12]);
 });
-test("poll: an alert from the feed can be sent like any other", async () => {
+test("poll: when one list is refused the other is still saved, and the problem is named", async () => {
+  samsara.pages = [[event("RollingStop")]]; samsara.deny = "speeding-intervals";
+  assert.equal((await ask()).ok, false);
+  assert.equal(db.samsara_inbox.length, 1); assert.equal(db.samsara_config[0].polled_to, at(0));
+  assert.match((await act("status")).pollError, /Read Speeding Intervals/);
+});
+test("poll: more than 50 trucks are asked in groups", async () => {
+  samsara.trucks = Array.from({ length: 120 }, (_, i) => ({ id: "t" + i })); await ask();
+  assert.deepEqual(samsara.asked.filter((a) => a.url.pathname.startsWith("/speeding")).map((a) => a.url.searchParams.get("assetIds").split(",").length), [50, 50, 20]);
+});
+test("poll: a stop from the feed can be sent like any other", async () => {
   samsara.pages = [[event("RollingStop")]]; await ask(); await approve("rolling_stop");
   await act("send", { id: db.samsara_inbox[0].id, parts: P }); await settle();
   assert.equal(toDriver().length, 3); assert.match(toDispatcher()[0].body, /Rolling stop, .*, Main Street, Testville, TX$/);

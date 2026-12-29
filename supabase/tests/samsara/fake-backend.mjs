@@ -9,18 +9,18 @@ const POLL_HASH = createHash("sha256").update(POLL_KEY).digest("hex");
 export const db = {};
 export const texts = [];                    // what the pretend bot "sent"
 export const bot = { fail: null };          // null | "http" | "timeout" | (n) => boolean
-export const samsara = { pages: [[]], status: 200, asked: [], token: "tok" };   // the pretend Samsara API
+export const samsara = {};   // the pretend Samsara API
 export let background = [];
 
 const DEFAULTS = {
-  samsara_inbox: () => ({ status: "new", parts_sent: 0, message_parts: null, last_error: null, safety_event_id: null, notification_id: null,
+  samsara_inbox: () => ({ status: "new", times: 1, trip_keys: [], parts_sent: 0, message_parts: null, last_error: null, safety_event_id: null, notification_id: null,
     handled_by: null, handled_by_email: null, handled_at: null, received_at: new Date().toISOString() }),
   safety_events: () => ({ status: "open", action_taken: "none", created_at: new Date().toISOString() }),
 };
 
 export function reset() {
   texts.length = 0; bot.fail = null; background = [];
-  Object.assign(samsara, { pages: [[]], status: 200, asked: [], token: "tok" });
+  Object.assign(samsara, { pages: [[]], trips: [], trucks: [{ id: "s1" }], status: 200, deny: null, asked: [], token: "tok" });
   for (const k of Object.keys(db)) delete db[k];
   Object.assign(db, {
     profiles: [{ id: "admin", role: "admin", banned_at: null }, { id: "disp", role: "dispatcher", banned_at: null }, { id: "banned", role: "admin", banned_at: "2026-01-01" }],
@@ -29,7 +29,7 @@ export function reset() {
     dispatcher_phones: [{ dispatcher_name: "Dana", phone_number: "+15550100009", sms_hold: false }],
     vehicles: [{ id: "v1", truck_number: "10001", assigned_driver_id: "d1", assigned_dispatcher: "Dana" }, { id: "v2", truck_number: "10002", assigned_driver_id: "d2", assigned_dispatcher: "Nobody" }, { id: "v3", truck_number: "90001", assigned_driver_id: null }, { id: "v4", truck_number: "90002", assigned_driver_id: "d3" }],
     samsara_config: [{ id: 1, key_hash: null, key_created_at: null, min_over_mph: 15, alert_kinds: {}, last_received_at: null, last_event_type: null, last_unknown_truck: null,
-      poll_key_hash: POLL_HASH, polled_to: null, last_polled_at: null, last_poll_error: null }],
+      org_id: "1", poll_key_hash: POLL_HASH, polled_to: null, last_polled_at: null, last_poll_error: null }],
     safety_text_templates: ["speeding", "rolling_stop", "red_light"].map((kind) => ({ kind, approved_at: null, approved_by_email: null, parts: [
       kind === "speeding" ? "{name}, we received a high-severity Samsara speeding alert: {speed} mph in a {limit} mph zone{place} on {when}." : "{name}, we just received a critical Samsara alert for running a " + (kind === "red_light" ? "red light" : "stop sign") + "{place} on {when}.",
       "Slow down and drive safe. This has been logged in your safety file.", 'We want you home safe. Please reply "OK" once parked to confirm you received this.'] })),
@@ -70,6 +70,7 @@ export function query(table) {
     select: () => b, insert: (r) => (q.op = "insert", q.row = r, b), update: (r) => (q.op = "update", q.row = r, b),
     upsert: (r, o) => (q.op = "upsert", q.row = r, q.opts = o, b),
     eq: (c, v) => (q.filters.push((r) => r[c] === v), b), neq: (c, v) => (q.filters.push((r) => r[c] !== v), b),
+    overlaps: (c, l) => (q.filters.push((r) => (r[c] ?? []).some((x) => l.includes(x))), b),
     in: (c, l) => (q.filters.push((r) => l.includes(r[c])), b), gte: (c, v) => (q.filters.push(cond(`${c}.gte.${v}`)), b),
     is: (c, v) => (q.filters.push((r) => (r[c] ?? null) === val(String(v))), b), or: (s) => (q.filters.push(or(s)), b),
     order: (c, o) => (q.sort = { c, asc: o?.ascending !== false }, b), limit: (n) => (q.max = n, b),
@@ -97,7 +98,9 @@ globalThis.fetch = async (url, init) => {
     samsara.asked.push({ url: u, auth: init.headers.Authorization });
     if (samsara.status === "timeout") throw new Error("timeout");
     if (samsara.status !== 200) return new Response('{"message":"no"}', { status: samsara.status });
-    return Response.json({ data: samsara.pages[n] ?? [], pagination: { endCursor: String(n + 1), hasNextPage: n + 1 < samsara.pages.length } });
+    if (samsara.deny && u.pathname.includes(samsara.deny)) return new Response('{"message":"no"}', { status: 403 });
+    const pages = u.pathname === "/safety-events/stream" ? samsara.pages : u.pathname === "/fleet/vehicles" ? [samsara.trucks] : [samsara.trips];
+    return Response.json({ data: pages[n] ?? [], pagination: { endCursor: String(n + 1), hasNextPage: n + 1 < pages.length } });
   }
   if (!String(url).startsWith("http://bot.test")) return realFetch(url, init);
   const m = JSON.parse(init.body), n = texts.length + 1;

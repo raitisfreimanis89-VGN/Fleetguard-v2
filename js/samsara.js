@@ -18,7 +18,7 @@ const SAMSARA=(()=>{
     if(!isAdmin()){ available=false; return; }
     const since=new Date(Date.now()-7*864e5).toISOString();
     const [r,t,n]=await Promise.all([
-      sb.from('samsara_inbox').select('id,kind,occurred_at,truck_number,driver_id,driver_name,speed_mph,limit_mph,over_mph,place,incident_url,status,message_parts,parts_sent,last_error,handled_at,handled_by_email')
+      sb.from('samsara_inbox').select('id,kind,occurred_at,truck_number,driver_id,driver_name,speed_mph,limit_mph,over_mph,times,place,incident_url,status,message_parts,parts_sent,last_error,handled_at,handled_by_email')
         .or('status.in.(new,sending,failed),handled_at.gte.'+since).order('occurred_at',{ascending:false}).limit(200),
       sb.from('safety_text_templates').select('kind,parts,approved_at,approved_by_email'),
       sb.from('sms_notifications').select('driver_id,sent_at').eq('reminder_type','safety_alert').gte('sent_at',since).order('sent_at',{ascending:false}).limit(200),
@@ -143,7 +143,7 @@ const SAMSARA=(()=>{
     const r=find(id); if(!open||blocked(r)) return;
     const parts=open.parts.map(p=>p.trim());
     if(!await confirm2('Send this text to '+r.driver_name+'?',KIND[r.kind]+', truck '+r.truck_number+', '+dayOf(r.occurred_at)+' '+timeOf(r.occurred_at)+'. It also goes in the safety log.'+(dispatcherOf(r)?' Dispatcher '+dispatcherOf(r)+' gets a short text after it.':''),'Send text','btn btn-primary')) return;
-    const x=await call('send',{id,parts,place:open.place}); if(!x.ok) return showToast(x.error,'danger');
+    const x=await call('send',{id,parts,place:open.place,seen:r.occurred_at}); if(!x.ok) return showToast(x.error,'danger');
     await done('Sending to '+r.driver_name);
   });
   const logOnly=id=>run(async()=>{
@@ -212,7 +212,7 @@ const SAMSARA=(()=>{
       +'<p class="fg-note">Each box is one text message. FleetGuard fills in <b>{name}</b>, <b>{when}</b>, <b>{place}</b>, and for speeding <b>{speed}</b>, <b>{limit}</b> and <b>{over}</b>.</p>'
       +TEXT_KINDS.map(tplHTML).join('')+'</div>';
   }
-  const facts=r=>r.kind==='speeding'?(r.speed_mph?r.speed_mph+' mph in a '+r.limit_mph+' zone, <b>+'+r.over_mph+'</b>':'<b>'+esc(r.over_mph)+' mph</b> over the limit'):r.place?esc(r.place):'';
+  const facts=r=>r.kind==='speeding'?(r.speed_mph?r.speed_mph+' mph in a '+r.limit_mph+' zone, <b>+'+r.over_mph+'</b>'+(r.times>1?' &middot; '+r.times+' times':''):'<b>'+esc(r.over_mph)+' mph</b> over the limit'):r.place?esc(r.place):'';
   function cardHTML(r){
     const on=open&&open.id===r.id;
     const st=r.status==='sending'?'<span class="fg-st open">Sending '+r.parts_sent+' / '+(r.message_parts||[]).length+'</span>'
@@ -229,7 +229,7 @@ const SAMSARA=(()=>{
     const last=lastText[r.driver_id], why=blocked(r), sent=r.parts_sent||0;
     let h='<div class="fg-ssr-body">';
     if(r.last_error) h+='<p class="fg-ssr-err">'+esc(r.last_error)+'</p>';
-    const notes=[last?'Last violation text: '+dayOf(last)+' at '+timeOf(last):'',same?same+' more alert'+(same===1?'':'s')+' for this driver the same day':''].filter(Boolean);
+    const notes=[r.times>1?'Speeding '+r.times+' times that day. This is the worst one':'',last?'Last violation text: '+dayOf(last)+' at '+timeOf(last):'',same?same+' more alert'+(same===1?'':'s')+' for this driver the same day':''].filter(Boolean);
     if(notes.length) h+='<p class="fg-note">'+notes.join('. ')+'.</p>';
     if(r.incident_url) h+='<p class="fg-links"><a href="'+attr(r.incident_url)+'" target="_blank" rel="noopener noreferrer">'+_ssv(_SAFETY_IC.play)+'Open in Samsara</a></p>';
     if(r.kind==='other'){
