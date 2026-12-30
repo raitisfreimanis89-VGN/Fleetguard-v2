@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { notifyDispatcher, wantsCopy } from "../_shared/common.ts";
 
 // ── Environment ───────────────────────────────────────────────
 const SUPABASE_URL   = Deno.env.get("SUPABASE_URL")!;
@@ -206,6 +207,7 @@ serve(async (req) => {
   const today    = new Date();
   const todayStr = today.toISOString().split("T")[0];
   let   sent            = 0;
+  let   copied          = 0;   // same text to the dispatcher (migration 043)
   let   skipped         = 0;
   let   vacationSkipped = 0;
   let   shopSkipped     = 0;   // truck marked "in the shop" (migration 017)
@@ -217,6 +219,7 @@ serve(async (req) => {
   // within the Edge Function time limit (~150s). Send at most this many
   // per invocation; remaining vehicles are picked up on the next scan.
   // The dedup guard (already-sent-today) prevents duplicates across runs.
+  // A dispatcher's copy takes the bot just as long, so it counts too.
   const MAX_PER_RUN = 4;
 
   // Load all vehicles with their assigned driver
@@ -229,7 +232,7 @@ serve(async (req) => {
   }
 
   for (const v of vehicles) {
-    if (sent >= MAX_PER_RUN) break;   // batch limit reached — stop this run
+    if (sent + copied >= MAX_PER_RUN) break;   // batch limit reached — stop this run
     if (!v.assigned_driver_id) { skipped++; continue; }
 
     // Truck off the road for a repair: nothing to inspect, so don't text the
@@ -255,7 +258,7 @@ serve(async (req) => {
     if (phoneRow.sms_hold) { skipped++; continue; }   // number on hold — do not send
 
     for (const type of scanTypes) {
-      if (sent >= MAX_PER_RUN) break;   // batch limit reached
+      if (sent + copied >= MAX_PER_RUN) break;   // batch limit reached
       try {
         const sched = await getSchedule(v.id, type);
         if (!sched) continue;
@@ -296,6 +299,11 @@ serve(async (req) => {
         // well have gone out, so it is NOT retried: a driver getting the same
         // reminder twice is worse than the row staying visibly unresolved.
         if (prior && prior.status === "pending") { skipped++; pendingSkipped++; continue; }
+
+        // Driver + copy = two texts. No room for both: leave this truck for the
+        // next wave, before anything is written or sent.
+        const copy = await wantsCopy(sb, v.id);
+        if (copy && sent + copied + 2 > MAX_PER_RUN) break;
 
         const msg = buildMessage(v.truck_number, v.trailer_number ?? "—", type, daysUntilDue);
 
@@ -371,6 +379,13 @@ serve(async (req) => {
               notes:           `escalate_after:${escalateAfter}`,
             });
           }
+          // Same text to the dispatcher, right after the driver. The driver's row
+          // is already "sent", so a copy that fails is reported, never repeated.
+          if (copy) {
+            copied++;
+            const c = await notifyDispatcher(sb, v.id, msg);
+            if (!c.sent) errors.push(`Copy to ${c.name} failed for ${v.truck_number}/${type}: ${c.why}`);
+          }
         } else {
           errors.push(`GV send failed for ${v.truck_number}: ${errMsg}`);
         }
@@ -381,7 +396,7 @@ serve(async (req) => {
   }
 
   return new Response(
-    JSON.stringify({ ok: true, sent, retried, skipped, vacationSkipped, shopSkipped, pendingSkipped, errors }),
+    JSON.stringify({ ok: true, sent, copied, retried, skipped, vacationSkipped, shopSkipped, pendingSkipped, errors }),
     { headers: { "Content-Type": "application/json" } }
   );
 });

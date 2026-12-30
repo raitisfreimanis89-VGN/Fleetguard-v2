@@ -82,6 +82,21 @@ export async function notifyDispatcher(sb: any, vehicleId: string | null, messag
   } catch { return no("no answer from the SMS bot"); /* never block the caller */ }
 }
 
+/**
+ * True when this truck's dispatcher asked for the same texts as the driver
+ * (dispatcher_phones.copy_driver_texts, migration 043). Any doubt means no copy.
+ */
+export async function wantsCopy(sb: any, vehicleId: string | null): Promise<boolean> {
+  try {
+    if (!vehicleId) return false;
+    const { data: v } = await sb.from("vehicles").select("assigned_dispatcher").eq("id", vehicleId).maybeSingle();
+    const disp = (v?.assigned_dispatcher ?? "").trim();
+    if (!disp) return false;
+    const { data: dp } = await sb.from("dispatcher_phones").select("copy_driver_texts, sms_hold").eq("dispatcher_name", disp).maybeSingle();
+    return dp?.copy_driver_texts === true && !dp.sms_hold;
+  } catch { return false; }
+}
+
 /** Run a promise in the background (Edge Runtime) so it never delays the response. */
 export function bgRun(p: Promise<unknown>): void {
   const wu = (globalThis as any).EdgeRuntime?.waitUntil;

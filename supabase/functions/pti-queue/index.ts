@@ -5,7 +5,7 @@
 // Deploy with --no-verify-jwt (browser-called; auth enforced in-code).
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { preflight, json, maskPhone } from "../_shared/common.ts";
+import { preflight, json, maskPhone, notifyDispatcher, wantsCopy } from "../_shared/common.ts";
 
 const SUPABASE_URL   = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY    = Deno.env.get("SERVICE_ROLE_KEY")!;
@@ -93,7 +93,10 @@ async function drain(): Promise<Response> {
 
   let sent = 0, failed = 0;
   for (const r of rows ?? []) {
-    if (Date.now() - t0 > 100_000) break; // function wall-clock guard — rest rides the next wave
+    // Function wall-clock guard — the rest rides the next wave. A driver whose
+    // dispatcher gets a copy is two texts (~50 s), so it needs an earlier start.
+    const copy = await wantsCopy(svc, r.vehicle_id);
+    if (Date.now() - t0 > (copy ? 75_000 : 100_000)) break;
     await svc.from("pti_send_queue").update({ attempts: r.attempts + 1 }).eq("id", r.id);
 
     const url = `${PORTAL_BASE}/${encodeURIComponent(r.truck_number)}`;
@@ -126,6 +129,7 @@ async function drain(): Promise<Response> {
       error_message: ok ? null : ("bulk: " + errMsg),
     });
     if (ok) sent++; else if (final === "failed") failed++;
+    if (ok && copy) await notifyDispatcher(svc, r.vehicle_id, msg);
   }
 
   const { count } = await svc.from("pti_send_queue")

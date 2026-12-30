@@ -3,7 +3,7 @@
 // an admin, sends via gvoice, and writes an audit row. Deploy with --no-verify-jwt.
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { preflight, json, maskPhone, notifyDispatcher, bgRun } from "../_shared/common.ts";
+import { preflight, json, maskPhone, notifyDispatcher, wantsCopy, bgRun } from "../_shared/common.ts";
 
 const SUPABASE_URL   = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY    = Deno.env.get("SERVICE_ROLE_KEY")!;
@@ -121,8 +121,10 @@ serve(async (req) => {
     await svc.from("link_sends").update({ status: r.status, error_message: r.why }).eq("id", row.id);
     if (r.status !== "sent") { console.warn(`driver-send-link: truck ${truck || "-"} ${r.status}: ${r.why}`); return; }
 
-    // Tell the assigned dispatcher a pre-trip link went out.
+    // Tell the assigned dispatcher a pre-trip link went out, or give them the
+    // same text if they asked for copies.
     try {
+      if (await wantsCopy(svc, vehicleId || null)) { await notifyDispatcher(svc, vehicleId, msg); return; }
       const { data: dr } = await svc.from("drivers").select("name").eq("id", driverId).maybeSingle();
       await notifyDispatcher(svc, vehicleId || null, `FleetGuard - pre-trip link sent to ${dr?.name ?? "driver"}${truck ? ` (Truck #${truck})` : ""}.`);
     } catch { /* non-fatal */ }
