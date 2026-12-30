@@ -7,7 +7,7 @@ const COACH=(()=>{
   const NAMES={call:'Call first',tip:'Tip and lesson',thanks:'Thank you',summary:'Nothing to do',none:'Not counted'};
   const ORDER=Object.keys(NAMES), CHIP={call:'crit',tip:'major',thanks:'is-ok',summary:'minor',none:'minor'};
   const STATE={done:'Done',skipped:'Skipped',wrong:'Camera was wrong'};
-  const KEEP_MS=10*6e4, WEEKS=5;
+  const KEEP_MS=10*6e4, WEEKS=26, CHIPS=6;   // half a year for Progress; the week buttons show the newest
   let available=false, weeks=[], periods=[], marks=[], loadedAt=0;
   let pick=null, filter='all', open=null, busy=false;
   const attr=s=>esc(s).replace(/"/g,'&quot;');
@@ -24,7 +24,7 @@ const COACH=(()=>{
   async function load(force){
     if(!isAdmin()){ available=false; return; }
     if(!force&&Date.now()-loadedAt<KEEP_MS) return;
-    const from=add(dayOf(new Date()),-7*(WEEKS+1));
+    const old=add(dayOf(new Date()),-7*WEEKS), from=old>Coach.SPEED_FROM?old:Coach.SPEED_FROM;
     const [w,p,m]=await Promise.all([
       sb.from('coach_weeks').select('vehicle_id,week_start,truck_number,miles,drive_min,light_min,moderate_min,heavy_min,events,read_at').gte('week_start',from).limit(1000),
       sb.from('truck_drivers').select('vehicle_id,driver_id,driver_name,from_at,to_at').or('to_at.is.null,to_at.gte.'+from).limit(1000),
@@ -51,6 +51,12 @@ const COACH=(()=>{
       return {w,who,r,mark:k&&k.action===r.action&&k.state!=='open'?k:null};
     }).sort((a,b)=>ORDER.indexOf(a.r.action)-ORDER.indexOf(b.r.action)||((b.r.now||{}).drowsy||0)-((a.r.now||{}).drowsy||0)||((b.r.now||{}).speedPct||0)-((a.r.now||{}).speedPct||0)||a.w.truck_number.localeCompare(b.w.truck_number));
   }
+  // The fleet's week in one line, for the Progress view.
+  const totals=()=>list().map(week=>{
+    const ws=weeks.filter(w=>w.week_start===week), x=items(week), n=f=>ws.reduce((a,w)=>a+f(w),0), act=a=>x.filter(i=>i.r.action===a).length, talk=x.filter(i=>i.r.action==='call'||i.r.action==='tip');
+    return {week,over:isOver(week),miles:n(w=>w.miles),drive:n(w=>w.drive_min),overMin:n(w=>w.light_min+w.moderate_min+w.heavy_min),follow:n(w=>w.events.following),stops:n(w=>w.events.rolling+w.events.red),
+      call:act('call'),thanks:act('thanks'),needed:talk.length,done:talk.filter(i=>i.mark).length};
+  });
   const todo=()=>{ const w=available&&current(); return w?items(w).filter(x=>x.r.action==='call'&&!x.mark).length:0; };
 
   // ── Actions ──
@@ -110,7 +116,7 @@ const COACH=(()=>{
     const all=items(week), n=k=>all.filter(x=>x.r.action===k).length, over=isOver(week);
     if(filter!=='all'&&!n(filter)) filter='all';
     const read=weeks.filter(w=>w.week_start===week).map(w=>w.read_at).sort().pop();
-    let h='<div class="fg-strip" role="group" aria-label="Week">'+l.map(w=>'<button type="button" class="v2-chip v2-accent-blue'+(w===week?' is-on':'')+'" aria-pressed="'+(w===week)+'" onclick="COACH.setWeek(\''+w+'\')">'+(isOver(w)?nice(w)+' to '+nice(add(w,6)):'This week so far')+'</button>').join('')
+    let h='<div class="fg-strip" role="group" aria-label="Week">'+l.slice(0,CHIPS).map(w=>'<button type="button" class="v2-chip v2-accent-blue'+(w===week?' is-on':'')+'" aria-pressed="'+(w===week)+'" onclick="COACH.setWeek(\''+w+'\')">'+(isOver(w)?nice(w)+' to '+nice(add(w,6)):'This week so far')+'</button>').join('')
       +'<span class="fg-strip-gap"></span><span class="fg-note">Read '+new Date(read).toLocaleString('en-US',{timeZone:CT,month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+' CT</span></div>';
     h+='<div class="fg-strip" role="group" aria-label="Show">'+[['all','All drivers',all.length,'v2-accent-cyan'],['call',NAMES.call,n('call'),'v2-accent-red'],['tip',NAMES.tip,n('tip'),'v2-accent-amber'],['thanks',NAMES.thanks,n('thanks'),'v2-accent-green'],['summary',NAMES.summary,n('summary'),'v2-accent-blue'],['none',NAMES.none,n('none'),'v2-accent-blue']]
       .map(([k,t,c,a])=>'<button type="button" class="v2-chip '+a+(filter===k?' is-on':'')+'" aria-pressed="'+(filter===k)+'" onclick="COACH.setFilter(\''+k+'\')">'+t+' '+c+'</button>').join('')+'</div>';
@@ -130,5 +136,5 @@ const COACH=(()=>{
     return h+'</tbody></table></div></section>'
       +'<p class="fg-note">Call first: from 1 drowsy, 3 phone or 3 seat belt alerts. Tip: from 5% of driving time over the limit, or 5 &ldquo;too close&rdquo; alerts per 1,000 miles. Thank you: 1,000 miles or more and a clean week. FleetGuard sends nothing from this page.</p>';
   }
-  return {load,html,ready:()=>available&&isAdmin(),todo,setWeek,setFilter,toggle,mark,copy};
+  return {load,html,ready:()=>available&&isAdmin(),todo,totals,isOver,setWeek,setFilter,toggle,mark,copy};
 })();

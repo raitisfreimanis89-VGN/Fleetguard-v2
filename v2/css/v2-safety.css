@@ -217,3 +217,41 @@ button.fg-cam:hover { background: var(--v2-green); color: var(--v2-ink-on-accent
 .fg-co-table .fg-co-num th:first-child, .fg-co-table .fg-co-num td:first-child { padding-left: 0; text-align: left; color: var(--v2-ink-2); }
 /* On a phone the table scrolls sideways; the details stay in view. */
 @media (max-width: 800px) { .fg-co-body { grid-template-columns: minmax(0, 1fr); position: sticky; left: 16px; width: calc(100vw - 64px); } }
+
+/* ── Progress (js/progress.js), on the screen and on paper ── */
+.fg-pr-paper { display: none; margin: 0 0 6px; font-weight: 700; }
+.fg-pr h2 { margin: 0 0 4px; font-size: var(--v2-fs-xl, 20px); }
+.fg-pr .fg-note { margin: 0; }
+.fg-pr-sum { margin: var(--v2-s4) 0; }
+.fg-pr-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--v2-s4); margin: var(--v2-s5) 0; }
+.fg-pr-tile { padding: var(--v2-s5); border: 1px solid var(--v2-line); border-radius: var(--v2-r-lg); background: var(--v2-surface); break-inside: avoid; }
+.fg-pr-tile h3 { margin: 0; font-size: var(--v2-fs-base); font-weight: var(--v2-fw-semibold); }
+.fg-pr-big { margin: 6px 0; font-size: 34px; line-height: 1.1; font-weight: 700; color: var(--v2-ink); }
+.fg-pr-tile .fg-sev { display: inline-block; margin-top: var(--v2-s3); }
+.fg-pr-bars { position: relative; display: flex; align-items: flex-end; gap: var(--v2-s3); height: 84px; margin-top: var(--v2-s5); border-bottom: 1px solid var(--v2-line-strong); }
+.fg-pr-bars span { flex: 1; max-width: 24px; margin: 0 auto; border-radius: 4px 4px 0 0; background: var(--v2-ink-3); }
+.fg-pr-bars span.now { background: var(--v2-primary); }
+.fg-pr-goal { position: absolute; left: 0; right: 0; border-top: 1.5px dashed var(--v2-ink-2); }
+.fg-pr-x { display: flex; gap: var(--v2-s3); margin-top: 6px; }
+.fg-pr-x span { flex: 1; text-align: center; font-size: var(--v2-fs-xs); color: var(--v2-ink-2); }
+.fg-pr-table th:not(:first-child), .fg-pr-table td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+.fg-pr-table small { display: block; color: var(--v2-ink-3); font-size: var(--v2-fs-xs); text-transform: none; letter-spacing: 0; }
+.fg-pr-table tbody tr { cursor: default; }
+.fg-pr-soon { opacity: .55; }
+.fg-pr-ok { color: var(--v2-green-hi); font-size: var(--v2-fs-xs); }
+.fg-pr-notes { margin-top: var(--v2-s5) !important; max-width: 820px; }
+.fg-pr-notes p { margin: 0 0 var(--v2-s3); }
+@media (max-width: 800px) { .fg-pr-tiles { grid-template-columns: minmax(0, 1fr); } }
+@media print {
+  @page { size: landscape; margin: 12mm; }
+  body.fg-print #sidebar, body.fg-print #topbar, body.fg-print .v2-subtabs, body.fg-print .fg-pr-hide { display: none !important; }
+  body.fg-print, body.fg-print #main, body.fg-print #content, body.fg-print #app { display: block; height: auto; margin: 0; padding: 0; overflow: visible; background: #fff; }
+  /* One landscape page, Letter or A4. */
+  body.fg-print .fg-pr { zoom: .72; }
+  :root:has(body.fg-print) { background: #fff; }
+  body.fg-print .fg-pr-paper { display: block; }
+  body.fg-print .fg-pr-table { min-width: 0; }
+  body.fg-print .v2-table-wrap { overflow: visible; }
+  body.fg-print .fg-pr-table th, body.fg-print .fg-pr-table td { padding: 6px 8px; }
+  body.fg-print * { print-color-adjust: exact; -webkit-print-color-adjust: exact; box-shadow: none !important; }
+}

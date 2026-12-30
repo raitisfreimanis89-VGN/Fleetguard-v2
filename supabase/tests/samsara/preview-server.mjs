@@ -1,6 +1,6 @@
 // The real FleetGuard page and the real samsara functions on an in-memory
 // database with made-up drivers. Nothing reaches Supabase, Samsara or a phone.
-//   node supabase/tests/samsara/preview-server.mjs   ->  http://localhost:4353/?as=admin|disp
+//   node supabase/tests/samsara/preview-server.mjs   ->  http://localhost:4353/?as=admin|disp&now=2027-02-03
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -13,6 +13,9 @@ const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; ch
 
 // Stands in for js/supabase.min.js: records the calls and replays them on the server.
 const CLIENT = `(()=>{
+  // ?now=2027-02-03 shows the page as on that day.
+  const now=new URLSearchParams(location.search).get("now");
+  if(now){ const D=Date, shift=+new D(now+"T18:00:00Z")-D.now(); window.Date=class extends D{ constructor(...x){ x.length?super(...x):super(D.now()+shift); } static now(){ return D.now()+shift; } }; }
   const as=new URLSearchParams(location.search).get('as')||'admin';
   const user={id:as,email:as+'@example.test'};
   const post=(u,b,h)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json',...h},body:JSON.stringify(b)});
@@ -23,7 +26,7 @@ const CLIENT = `(()=>{
     functions:{invoke:async(n,o)=>{const r=await post('/fake/fn/'+n,o.body,{Authorization:'Bearer '+as});return r.ok?{data:await r.json(),error:null}:{data:null,error:{message:'http',context:r}};}},
     auth:{getSession:async()=>({data:{session:{user,access_token:as}}}),getUser:async()=>({data:{user}}),onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}}),signOut:async()=>({error:null})}})};
 })();`;
-const ADMIN_ONLY = new Set(["coach_weeks", "coach_marks", "samsara_inbox", "safety_text_templates", "safety_events", "sms_notifications", "driver_phones"]);
+const ADMIN_ONLY = new Set(["progress_weeks", "coach_weeks", "coach_marks", "samsara_inbox", "safety_text_templates", "safety_events", "sms_notifications", "driver_phones"]);
 const read = async (req) => { let s = ""; for await (const c of req) s += c; return s; };
 const send = (res, status, body, type = "application/json") => { res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store" }); res.end(body); };
 

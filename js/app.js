@@ -348,6 +348,7 @@ async function loadAll() {
   // so a problem there costs only that panel.
   if (typeof SAMSARA !== 'undefined') { try { await SAMSARA.load(); } catch (e) { console.error('samsara load failed', e); } }
   // Weekly coaching (migration 040, js/coach.js). Reads the database at most every 10 minutes.
+  if (typeof PROGRESS !== 'undefined') { try { await PROGRESS.load(); } catch (e) { console.error('progress load failed', e); } }
   if (typeof COACH !== 'undefined') { try { await COACH.load(); } catch (e) { console.error('coaching load failed', e); } }
   SAFETY_RANK_AVAILABLE = isAdmin() ? SAFETY_AVAILABLE : !srk.error && Array.isArray(srk.data);
   SAFETY_RANK_ROWS = isAdmin() || !SAFETY_RANK_AVAILABLE ? [] : srk.data;
@@ -605,7 +606,7 @@ function safetyFileType(f){
   return Object.keys(SAFETY_FILE_TYPES).find(t=>SAFETY_FILE_TYPES[t]===ext)||'';
 }
 let safetyFilter='all';
-let safetyTab='log';            // Safety log page: 'log', or 'coach' (Weekly coaching, js/coach.js, admins only)
+let safetyTab='log';            // Safety log page: 'log', 'coach' (Weekly coaching) or 'progress' (js/progress.js), both for admins
 let safetyForm=null;            // null, or {id: event id or null for a new one, driverId}
 let safetySeverity='minor';     // severity picked in the open form
 let vehFilter='all';            // Vehicles page: all / cam / nocam / safety
@@ -919,11 +920,13 @@ function setSafetyTab(t){ safetyTab=t; safetyForm=null; if(typeof SAMSARA!=='und
 // The buttons that swap the page, like on Reminders.
 function safetyTabsHTML(){
   const n=COACH.todo(), tab=(k,ic,label,badge)=>'<button class="v2-subtab'+(safetyTab===k?' is-active':'')+'" type="button"'+(safetyTab===k?' aria-current="page"':'')+' onclick="setSafetyTab(\''+k+'\')">'+_ssv(ic)+label+(badge?'<span class="v2-subtab-badge">'+badge+'</span>':'')+'</button>';
-  return '<nav class="v2-subtabs" aria-label="Safety log sections">'+tab('log',_SAFETY_IC.shield,'Safety log',0)+tab('coach',_SAFETY_IC.history,'Weekly coaching',n)+'</nav>';
+  return '<nav class="v2-subtabs" aria-label="Safety log sections">'+tab('log',_SAFETY_IC.shield,'Safety log',0)+tab('coach',_SAFETY_IC.history,'Weekly coaching',n)
+    +(typeof PROGRESS!=='undefined'&&PROGRESS.ready()?tab('progress',_SAFETY_IC.shield,'Progress',0):'')+'</nav>';
 }
 function renderSafetyLog(){
   const coach=typeof COACH!=='undefined'&&COACH.ready();
   if(coach&&safetyTab==='coach') return '<div class="v2-region"><div class="v2-page-head"><h1>Safety log</h1><p>Who needs a call, a tip or a thank-you, from what each truck did in the week.</p></div>'+safetyTabsHTML()+COACH.html()+'</div>';
+  if(coach&&safetyTab==='progress'&&typeof PROGRESS!=='undefined'&&PROGRESS.ready()) return '<div class="v2-region"><div class="v2-page-head fg-pr-hide"><h1>Safety log</h1><p>Every week next to where you started.</p></div>'+safetyTabsHTML()+PROGRESS.html()+'</div>';
   let html='<div class="v2-region">'
     +'<div class="v2-page-head"><h1>Safety log</h1>'
     +'<p>Violations, tickets, crashes and coaching talks, one line each. '+(isAdmin()?'Admins can edit; the recruiting team can read it.':'Read only: admins add and close entries.')+'</p></div>'+(coach?safetyTabsHTML():'');

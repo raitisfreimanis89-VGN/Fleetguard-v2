@@ -33,7 +33,7 @@ export function reset() {
     safety_text_templates: ["speeding", "rolling_stop", "red_light"].map((kind) => ({ kind, approved_at: null, approved_by_email: null, parts: [
       kind === "speeding" ? "{name}, we received a high-severity Samsara speeding alert: {speed} mph in a {limit} mph zone{place} on {when}." : "{name}, we just received a critical Samsara alert for running a " + (kind === "red_light" ? "red light" : "stop sign") + "{place} on {when}.",
       "Slow down and drive safe. This has been logged in your safety file.", 'We want you home safe. Please reply "OK" once parked to confirm you received this.'] })),
-    samsara_inbox: [], safety_events: [], sms_notifications: [], truck_miles: [], mileage_records: [], truck_drivers: [], coach_weeks: [], coach_marks: [],
+    samsara_inbox: [], safety_events: [], sms_notifications: [], truck_miles: [], mileage_records: [], truck_drivers: [], coach_weeks: [], coach_marks: [], progress_weeks: [],
   });
 }
 
