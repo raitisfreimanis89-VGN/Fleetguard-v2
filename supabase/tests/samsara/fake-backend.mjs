@@ -23,7 +23,7 @@ export function reset() {
   Object.assign(samsara, { pages: [[]], callPages: [[]], callsDown: false, weeks: {}, weeksDown: false, trips: [], stats: [], trucks: [{ id: "s1" }], status: 200, deny: null, asked: [], token: "tok" });
   for (const k of Object.keys(db)) delete db[k];
   Object.assign(db, {
-    profiles: [{ id: "admin", role: "admin", banned_at: null }, { id: "disp", role: "dispatcher", banned_at: null }, { id: "banned", role: "admin", banned_at: "2026-01-01" }],
+    profiles: [{ id: "admin", role: "admin", banned_at: null }, { id: "disp", role: "dispatcher", banned_at: null }, { id: "view", role: "dispatcher", banned_at: null }, { id: "banned", role: "admin", banned_at: "2026-01-01" }],
     drivers: [{ id: "d1", name: "ALEX TEST DRIVER", on_vacation: false }, { id: "d2", name: "Sam Sample", on_vacation: false }, { id: "d3", name: "Vera Vacation", on_vacation: true }],
     driver_phones: [{ driver_id: "d1", phone_number: "+15550100001", sms_hold: false }, { driver_id: "d2", phone_number: "+15550100002", sms_hold: false }, { driver_id: "d3", phone_number: "+15550100003", sms_hold: false }],
     dispatcher_phones: [{ dispatcher_name: "Dana", phone_number: "+15550100009", sms_hold: false }],

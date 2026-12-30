@@ -1,6 +1,7 @@
 // The real FleetGuard page and the real samsara functions on an in-memory
 // database with made-up drivers. Nothing reaches Supabase, Samsara or a phone.
-//   node supabase/tests/samsara/preview-server.mjs   ->  http://localhost:4353/?as=admin|disp&now=2027-02-03
+// "view" is a dispatcher who may read the Safety Log (migration 042).
+//   node supabase/tests/samsara/preview-server.mjs   ->  http://localhost:4353/?as=admin|disp|view&now=2027-02-03
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -21,7 +22,7 @@ const CLIENT = `(()=>{
   const post=(u,b,h)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json',...h},body:JSON.stringify(b)});
   const from=t=>{const calls=[];const p=new Proxy(function(){},{get:(_,k)=>k==='then'?(ok,bad)=>post('/fake/query',{as,t,calls}).then(r=>r.json()).then(ok,bad):(...a)=>{calls.push([k,a]);return p;}});return p;};
   window.supabase={createClient:()=>({from,
-    rpc:async()=>({data:null,error:{message:'fake'}}),
+    rpc:async n=>n==='is_safety_viewer'?{data:as==='view',error:null}:n==='safety_ranking'?from('safety_events').select('*'):{data:null,error:{message:'fake'}},
     storage:{from:()=>({createSignedUrl:async()=>({data:null,error:{message:'fake'}})})},
     functions:{invoke:async(n,o)=>{const r=await post('/fake/fn/'+n,o.body,{Authorization:'Bearer '+as});return r.ok?{data:await r.json(),error:null}:{data:null,error:{message:'http',context:r}};}},
     auth:{getSession:async()=>({data:{session:{user,access_token:as}}}),getUser:async()=>({data:{user}}),onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}}),signOut:async()=>({error:null})}})};
@@ -36,7 +37,7 @@ http.createServer(async (req, res) => {
     if (p === "/fake/query") {
       const { as, t, calls } = JSON.parse(await read(req));
       if (t === "samsara_config") return send(res, 200, JSON.stringify({ data: null, error: { message: "permission denied" } }));
-      if (ADMIN_ONLY.has(t) && as !== "admin") return send(res, 200, JSON.stringify({ data: [], error: null }));
+      if (ADMIN_ONLY.has(t) && as !== "admin" && !(as === "view" && t === "safety_events")) return send(res, 200, JSON.stringify({ data: [], error: null }));
       let q = query(t);
       for (const [k, a] of calls) if (typeof q[k] === "function") q = q[k](...a);
       return send(res, 200, JSON.stringify(await q));

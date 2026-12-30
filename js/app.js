@@ -49,7 +49,7 @@ async function setUserFromSession(session) {
     if (data?.banned_at) { await sb.auth.signOut(); showLoginScreen(); return; }
     currentRole = data?.role || 'dispatcher';
   } catch(e) { await sb.auth.signOut(); showLoginScreen(); return; }
-  await loadCrmAccess();
+  await Promise.all([loadCrmAccess(), loadSafetyAccess()]);
   // Leads-only viewer (Ray) used to be sent to leads.html. With the CRM he works
   // inside the app with the recruiter pages; the old redirect stays only as a
   // fallback for when the CRM is not set up in the database.
@@ -126,10 +126,17 @@ async function loadCrmAccess() {
     if (!error && data) CRM_ACCESS = { available: true, canRead: !!data.can_read, member: !!data.member, name: data.name || null };
   } catch (e) { /* CRM not installed: behave exactly as before */ }
 }
+// A dispatcher on the safety_viewers list (migration 042) may read the Safety Log.
+let SAFETY_VIEWER = false;
+async function loadSafetyAccess() {
+  SAFETY_VIEWER = false;
+  try { const { data, error } = await sb.rpc('is_safety_viewer'); SAFETY_VIEWER = !error && data === true; }
+  catch (e) { /* not set up: the page stays closed, as before */ }
+}
 function isRecruiter() { return CRM_ACCESS.member && !isAdmin(); }
 function canSeeCrm() { return CRM_ACCESS.canRead; }
 function canSeeLeads() { return isAdmin() || isRecruiter(); }
-function canSeeSafety() { return isAdmin() || isRecruiter(); }   // recruiters: read only
+function canSeeSafety() { return isAdmin() || isRecruiter() || SAFETY_VIEWER; }   // everyone but admins: read only
 function isCrmPage(p) { return typeof p === 'string' && p.indexOf('crm-') === 0; }
 function pageAllowed(p) {
   if (isCrmPage(p)) return canSeeCrm();
@@ -929,7 +936,7 @@ function renderSafetyLog(){
   if(coach&&safetyTab==='progress'&&typeof PROGRESS!=='undefined'&&PROGRESS.ready()) return '<div class="v2-region"><div class="v2-page-head fg-pr-hide"><h1>Safety log</h1><p>Every week next to where you started.</p></div>'+safetyTabsHTML()+PROGRESS.html()+'</div>';
   let html='<div class="v2-region">'
     +'<div class="v2-page-head"><h1>Safety log</h1>'
-    +'<p>Violations, tickets, crashes and coaching talks, one line each. '+(isAdmin()?'Admins can edit; the recruiting team can read it.':'Read only: admins add and close entries.')+'</p></div>'+(coach?safetyTabsHTML():'');
+    +'<p>Violations, tickets, crashes and coaching talks, one line each. '+(isAdmin()?'Admins can edit; the recruiting team and chosen dispatchers can read it.':'Read only: admins add and close entries.')+'</p></div>'+(coach?safetyTabsHTML():'');
   if(!SAFETY_AVAILABLE){
     return html+'<div class="v2-form-card"><div class="v2-form-body" style="color:var(--v2-ink-3)">The safety log is not set up in the database yet.</div></div></div>';
   }
@@ -955,7 +962,7 @@ function renderSafetyLog(){
     +'<span class="fg-strip-gap"></span>'
     +(safetyForm||!isAdmin()?'':'<button class="v2-btn-primary" type="button" onclick="openSafetyForm()">'+_ssv(_SAFETY_IC.plus)+'Log violation</button>')
     +(ev.length?'<button class="v2-btn-ghost" type="button" onclick="openSafetyStats()">Driver ranking</button>'
-      +'<button class="v2-btn-ghost" type="button" onclick="exportSafetyLog()">Export to Excel</button>':'')
+      +(isAdmin()?'<button class="v2-btn-ghost" type="button" onclick="exportSafetyLog()">Export to Excel</button>':''):'')
     +'</div>';
   if(safetyForm) html+=safetyFormHTML();
   const rows=ev.filter(e=>safetyFilter==='all'||(safetyFilter==='open'?e.status==='open':e.category===safetyFilter))
@@ -1909,7 +1916,7 @@ function render(){
   const leadsNav=document.getElementById('nav-leads');
   if(leadsNav) leadsNav.style.display=canSeeLeads()?'flex':'none';   // Driver Leads: admins + recruiters
   const safetyNav=document.getElementById('nav-safety');
-  if(safetyNav) safetyNav.style.display=canSeeSafety()?'flex':'none'; // Safety Log: admins; recruiters read only
+  if(safetyNav) safetyNav.style.display=canSeeSafety()?'flex':'none'; // Safety Log: admins; recruiters and safety_viewers read only
   // Recruiters (Carl, Ray) get only their five pages.
   ['dispatcher-board','dashboard','inspections','guides'].forEach(p=>{
     const el=document.getElementById('nav-'+p); if(el) el.style.display=isRecruiter()?'none':'';
