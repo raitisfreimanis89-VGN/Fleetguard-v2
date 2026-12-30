@@ -55,7 +55,8 @@ serve(async (req) => {
           lastReceivedAt: c?.last_received_at ?? null, lastEventType: c?.last_event_type ?? null, unknownTruck: c?.last_unknown_truck ?? null,
           lastPolledAt: c?.last_polled_at ?? null, pollError: c?.last_poll_error ?? null,
           milesAt: c?.miles_read_at ?? null, milesError: c?.miles_error ?? null, autoOn: c?.auto_on ?? {}, autoNote: c?.auto_note ?? null, minOver: c?.min_over_mph ?? 15,
-          callsOn: c?.calls_on === true, callsAt: c?.calls_polled_to ?? null, callsError: c?.calls_error ?? null });
+          callsOn: c?.calls_on === true, callsAt: c?.calls_polled_to ?? null, callsError: c?.calls_error ?? null,
+          weeksAt: c?.weeks_read_at ?? null, weeksError: c?.weeks_error ?? null });
       }
       case "new_key": {
         const key = Array.from(crypto.getRandomValues(new Uint8Array(32))).map((x) => x.toString(16).padStart(2, "0")).join("");

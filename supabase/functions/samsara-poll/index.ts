@@ -9,7 +9,8 @@
 //
 // About once an hour it also reads every truck's odometer into truck_miles, and when
 // an admin switched it on (calls_on) the drowsy, phone and seat belt events, which
-// wait for a call and are never texted. A problem there never holds up the alerts.
+// wait for a call and are never texted. Every few hours it reads each truck's week for
+// Weekly coaching (coach_weeks). A problem there never holds up the alerts.
 //
 // pg_cron calls it every 5 minutes (migration 035) with the header x-poll-key;
 // only that key's SHA-256 is stored where this function reads it.
@@ -18,7 +19,7 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { bgRun, sha256Hex } from "../_shared/common.ts";
-import { badParts, CALL_KINDS, CALL_LABELS, chicagoDate, fillParts, parseCallEvent, parseOdometer, parseSafetyEvent, parseSpeedingTrip, pickAuto, STOP_LABELS, TEXT_KINDS, type SpeedingTrip, type Violation } from "../_shared/samsara.ts";
+import { addDays, badParts, CALL_KINDS, CALL_LABELS, chicagoDate, chicagoMidnight, fillParts, parseCallEvent, parseOdometer, parseSafetyEvent, parseSpeedingTrip, parseWeek, pickAuto, weekStarts, STOP_LABELS, TEXT_KINDS, type SpeedingTrip, type Violation } from "../_shared/samsara.ts";
 import { sendAlert } from "../_shared/samsara-send.ts";
 
 const svc = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SERVICE_ROLE_KEY")!);
@@ -29,6 +30,8 @@ const STOPS_BACK = 1 * HOUR, TRIPS_BACK = 12 * HOUR;
 const OLD_MS = 24 * HOUR;       // an old event that was only edited in Samsara is not a new violation
 const MAX_PAGES = 40;
 const MILES_EVERY = 55 * 60_000;
+const WEEKS_EVERY = 3 * HOUR - 5 * 60_000;
+const WEEK_SETTLES = 36 * HOUR;     // trips can reach Samsara late; after this a finished week is not read again
 const CLIPS_MAX = 60;                // links kept per card, the newest ones
 const AUTO_BUSY = 150_000;           // no new text after this, so the round ends before Supabase stops it
 
@@ -160,6 +163,39 @@ async function saveCalls(token: string, cfg: any, started: Date): Promise<number
   }
 }
 
+/** Each truck's week for Weekly coaching. Never throws: returns how many rows were saved, or null when it was not time yet or failed. */
+async function saveWeeks(token: string, last: string | null, started: Date): Promise<number | null> {
+  if (last && started.getTime() - Date.parse(last) < WEEKS_EVERY) return null;
+  const note = (row: Record<string, unknown>) => svc.from("samsara_config").update(row).eq("id", 1);
+  try {
+    const starts = weekStarts(started);
+    const [have, trucks, names] = await Promise.all([
+      svc.from("coach_weeks").select("week_start, final").in("week_start", starts).eq("final", true),
+      svc.from("vehicles").select("id, truck_number"),
+      readAll(token, "/fleet/vehicles", "Read Vehicles", { limit: "512" }),
+    ]);
+    for (const r of [have, trucks]) check(r.error, "read");
+    const byId = new Map<string, string>(names.map((v) => [String(v.id), String(v.name ?? "")])), finished = new Set(have.data!.map((h: any) => h.week_start));
+    let saved = 0;
+    for (const week_start of starts.filter((s) => !finished.has(s))) {
+      const end = chicagoMidnight(addDays(week_start, 7)), to = Math.min(Date.parse(end), started.getTime());
+      const list = await readAll(token, "/safety-scores/vehicles", "Read Safety Events & Scores", { startTime: chicagoMidnight(week_start), endTime: new Date(to).toISOString() });
+      const rows = list.map((v) => parseWeek(v, byId)).flatMap((w) => {
+        const truck = w && trucks.data!.find((t: any) => t.truck_number === w.truck_number);
+        return truck ? [{ ...w, vehicle_id: truck.id, week_start, final: started.getTime() >= Date.parse(end) + WEEK_SETTLES, read_at: started.toISOString() }] : [];
+      });
+      if (rows.length) check((await svc.from("coach_weeks").upsert(rows, { onConflict: "vehicle_id,week_start" })).error, "weeks save");
+      saved += rows.length;
+    }
+    await note({ weeks_read_at: started.toISOString(), weeks_error: null });
+    return saved;
+  } catch (e) {
+    console.error("samsara-poll weeks:", (e as Error).message);
+    await note({ weeks_error: e instanceof SamsaraError ? e.message : "FleetGuard could not save the weekly numbers." });
+    return null;
+  }
+}
+
 type Stop = { row: Violation; raw: unknown };
 async function store(stops: Stop[], trips: SpeedingTrip[]): Promise<{ added: number; joined: number; unknown: string | null }> {
   const out = { added: 0, joined: 0, unknown: null as string | null };
@@ -272,7 +308,7 @@ async function autoSend(on: Record<string, any>, lastNote: string | null, starte
 serve(async (req) => {
   if (req.method !== "POST") return reply({ error: "Method not allowed" }, 405);
   const { data: cfg, error: cfgErr } = await svc.from("samsara_config")
-    .select("poll_key_hash, polled_to, min_over_mph, org_id, miles_read_at, auto_on, auto_note, calls_on, calls_polled_to").eq("id", 1).maybeSingle();
+    .select("poll_key_hash, polled_to, min_over_mph, org_id, miles_read_at, auto_on, auto_note, calls_on, calls_polled_to, weeks_read_at").eq("id", 1).maybeSingle();
   if (cfgErr) { console.error("config read failed:", cfgErr.message); return reply({ error: "Try again" }, 500); }
   const key = req.headers.get("x-poll-key") ?? "";
   if (!cfg?.poll_key_hash || !key || (await sha256Hex(key)) !== cfg.poll_key_hash) return reply({ error: "Unauthorized" }, 401);
@@ -285,7 +321,7 @@ serve(async (req) => {
     const since = cfg.polled_to ? new Date(cfg.polled_to) : started;
     const recent = (r: Violation) => Date.parse(r.occurred_at) >= since.getTime() - OLD_MS;
     // If one list fails, the other is still saved, but the round counts as failed and is repeated.
-    const [events, speeding, miles, calls] = await Promise.allSettled([readStops(token, since, started), readTrips(token, since, started), saveMiles(token, cfg.miles_read_at, started), saveCalls(token, cfg, started)]);
+    const [events, speeding, miles, calls, weeks] = await Promise.allSettled([readStops(token, since, started), readTrips(token, since, started), saveMiles(token, cfg.miles_read_at, started), saveCalls(token, cfg, started), saveWeeks(token, cfg.weeks_read_at, started)]);
 
     const stops: Stop[] = [], trips: SpeedingTrip[] = [];
     if (events.status === "fulfilled") for (const raw of events.value) {
@@ -302,7 +338,7 @@ serve(async (req) => {
     // Only a complete round moves the start of the next one.
     await note({ polled_to: started.toISOString(), last_poll_error: null, ...(unknown ? { last_unknown_truck: unknown } : {}) });
     const texting = await autoSend(cfg.auto_on, cfg.auto_note, started);
-    return reply({ ok: true, stops: stops.length, trips: trips.length, added, joined, miles: miles.status === "fulfilled" ? miles.value : null, calls: calls.status === "fulfilled" ? calls.value : null, texting });
+    return reply({ ok: true, stops: stops.length, trips: trips.length, added, joined, miles: miles.status === "fulfilled" ? miles.value : null, calls: calls.status === "fulfilled" ? calls.value : null, weeks: weeks.status === "fulfilled" ? weeks.value : null, texting });
   } catch (e) {
     const msg = e instanceof SamsaraError ? e.message : "FleetGuard could not save the alerts.";
     console.error("samsara-poll:", (e as Error).message);

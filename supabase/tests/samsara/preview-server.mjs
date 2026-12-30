@@ -23,7 +23,7 @@ const CLIENT = `(()=>{
     functions:{invoke:async(n,o)=>{const r=await post('/fake/fn/'+n,o.body,{Authorization:'Bearer '+as});return r.ok?{data:await r.json(),error:null}:{data:null,error:{message:'http',context:r}};}},
     auth:{getSession:async()=>({data:{session:{user,access_token:as}}}),getUser:async()=>({data:{user}}),onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}}),signOut:async()=>({error:null})}})};
 })();`;
-const ADMIN_ONLY = new Set(["samsara_inbox", "safety_text_templates", "safety_events", "sms_notifications", "driver_phones"]);
+const ADMIN_ONLY = new Set(["coach_weeks", "coach_marks", "samsara_inbox", "safety_text_templates", "safety_events", "sms_notifications", "driver_phones"]);
 const read = async (req) => { let s = ""; for await (const c of req) s += c; return s; };
 const send = (res, status, body, type = "application/json") => { res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store" }); res.end(body); };
 

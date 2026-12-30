@@ -250,6 +250,54 @@ export function parseOdometer(v: unknown): { truck_number: string; miles: number
   return truck_number && read_at && miles >= 1 && miles <= 9_999_999 ? { truck_number, miles, read_at } : null;
 }
 
+// ── Weekly coaching: one truck's week ──
+/** Samsara's behavior names -> ours. The three "following" rows are one behavior in three strengths. */
+const WEEK_EVENTS: Record<string, string> = {
+  followingDistance: "following", followingDistanceModerate: "following", followingDistanceSevere: "following",
+  mobileUsage: "phone", noSeatbelt: "belt", drowsy: "drowsy", distractedDrivingAutomatic: "inattentive", distractedDrivingManual: "inattentive",
+  braking: "brake", harshTurn: "turn", rollingStop: "rolling", ranRedLight: "red",
+};
+export interface TruckWeek { truck_number: string; miles: number; drive_min: number; light_min: number; moderate_min: number; heavy_min: number; events: Record<string, number> }
+/** One row of GET /safety-scores/vehicles. Only what happened has a row there, so the rest is zero. A row we cannot read makes the week unknown. */
+export function parseWeek(v: unknown, names: Map<string, string>): TruckWeek | null {
+  if (!isObj(v) || !Array.isArray(v.behaviors) || !Array.isArray(v.speeding)) return null;
+  const truck_number = clip(names.get(String(v.vehicleId)), 40), meters = num(v.driveDistanceMeters), ms = num(v.driveTimeMilliseconds);
+  if (!truck_number || meters === null || ms === null || meters < 0 || ms < 0) return null;
+  const events: Record<string, number> = Object.fromEntries([...new Set(Object.values(WEEK_EVENTS))].map((k) => [k, 0]));
+  for (const b of v.behaviors) {
+    const key = WEEK_EVENTS[String(b?.behaviorType)], n = num(b?.count);
+    if (!key) continue;
+    if (n === null || n < 0) return null;
+    events[key] += n;
+  }
+  const over: Record<string, number> = { light: 0, moderate: 0, heavy: 0, severe: 0 };
+  for (const s of v.speeding) {
+    const t = String(s?.speedingType), n = num(s?.durationMilliseconds);
+    if (!(t in over)) continue;                    // maxSpeed counts the same minutes a second time
+    if (n === null || n < 0) return null;
+    over[t] += n;
+  }
+  const min = (x: number) => Math.round(x / 60_000);
+  return { truck_number, miles: Math.floor(meters / 1609.344), drive_min: min(ms), light_min: min(over.light), moderate_min: min(over.moderate), heavy_min: min(over.heavy + over.severe), events };
+}
+
+/** Midnight in Chicago at the start of a day, summer or winter time. */
+export function chicagoMidnight(day: string): string {
+  for (const h of ["05", "06"]) {
+    const iso = `${day}T${h}:00:00.000Z`;
+    if (chicagoDate(iso) === day && new Intl.DateTimeFormat("en-US", { timeZone: CT, hour: "numeric", hourCycle: "h23" }).format(new Date(iso)).padStart(2, "0") === "00") return iso;
+  }
+  throw new Error("no midnight for " + day);
+}
+export const addDays = (day: string, n: number) => new Date(Date.parse(day + "T12:00:00Z") + n * 86_400_000).toISOString().slice(0, 10);
+/** Samsara's speeding settings changed on 2026-12-19; the first whole week after it starts here (js/coach-core.js has the same day). */
+export const WEEKS_FROM = "2026-12-21";
+/** The Mondays to look at, this week first. */
+export function weekStarts(at: Date, max = 5): string[] {
+  const today = chicagoDate(at.toISOString()), monday = addDays(today, -((new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7));
+  return Array.from({ length: max }, (_, i) => addDays(monday, -7 * i)).filter((d) => d >= WEEKS_FROM);
+}
+
 /** The day in Chicago, YYYY-MM-DD: the safety log is kept in Chicago dates. */
 export function chicagoDate(iso: string): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: CT, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));

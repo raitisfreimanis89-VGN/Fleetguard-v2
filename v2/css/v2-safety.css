@@ -200,3 +200,20 @@ button.fg-cam:hover { background: var(--v2-green); color: var(--v2-ink-on-accent
   .fg-ssr-who { flex-basis: 100%; order: 3; }
   .fg-ssr-when { margin-left: auto; }
 }
+
+/* ── Weekly coaching (js/coach.js) ── */
+.fg-co-table td:nth-child(n+3):nth-child(-n+5), .fg-co-table th:nth-child(n+3):nth-child(-n+5) { text-align: right; font-variant-numeric: tabular-nums; }
+.fg-co-done { opacity: .6; }
+.fg-co-table .fg-co-open, .fg-co-table .fg-co-open:hover { background: var(--v2-surface-2); cursor: default; }
+.fg-co-table .fg-co-open > td { text-align: left; white-space: normal; }
+.fg-co-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); gap: var(--v2-s6); padding: var(--v2-s3) 0; }
+.fg-co-body h3 { margin: var(--v2-s4) 0 var(--v2-s2, 8px); font-size: var(--v2-fs-base); }
+.fg-co-body ol { margin: 0 0 var(--v2-s3) 20px; padding: 0; }
+.fg-co-body li { padding: 2px 0; }
+.fg-co-sms { margin: 0 0 var(--v2-s3); padding: var(--v2-s3) var(--v2-s4); border-radius: var(--v2-r-lg); background: var(--v2-surface-3); overflow-wrap: anywhere; }
+.fg-co-body .fg-ssr-acts { margin: var(--v2-s5) 0 var(--v2-s3); align-items: center; }
+.fg-co-table .fg-co-num { width: 100%; min-width: 0; border-collapse: collapse; font-size: var(--v2-fs-sm); }
+.fg-co-table .fg-co-num th, .fg-co-table .fg-co-num td { white-space: normal; padding: 5px 0 5px 12px; border-bottom: 1px solid var(--v2-line); text-align: right; font-variant-numeric: tabular-nums; }
+.fg-co-table .fg-co-num th:first-child, .fg-co-table .fg-co-num td:first-child { padding-left: 0; text-align: left; color: var(--v2-ink-2); }
+/* On a phone the table scrolls sideways; the details stay in view. */
+@media (max-width: 800px) { .fg-co-body { grid-template-columns: minmax(0, 1fr); position: sticky; left: 16px; width: calc(100vw - 64px); } }
