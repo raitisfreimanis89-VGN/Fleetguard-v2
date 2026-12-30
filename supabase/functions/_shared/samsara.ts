@@ -2,8 +2,17 @@
 // Pure functions only (no Deno, no database), so node can test them:
 //   node --test supabase/tests/samsara/samsara.test.mjs
 
-export type Kind = "speeding" | "rolling_stop" | "red_light" | "other";
+export type Kind = "speeding" | "rolling_stop" | "red_light" | "drowsy" | "phone" | "seat_belt" | "other";
 export const TEXT_KINDS: Kind[] = ["speeding", "rolling_stop", "red_light"];
+/**
+ * A person calls the driver about these. They are never texted: not by a press, not
+ * automatically, and the database refuses it too (migration 039).
+ * The number is how many in 7 days ask for a call (VGN Safety, 2026-12-30).
+ */
+export const CALL_FROM: Partial<Record<Kind, number>> = { drowsy: 1, phone: 3, seat_belt: 3 };
+export const CALL_KINDS = Object.keys(CALL_FROM) as Kind[];
+/** Samsara's own names for them. */
+export const CALL_LABELS: Record<string, Kind> = { Drowsy: "drowsy", MobileUsage: "phone", NoSeatbelt: "seat_belt" };
 
 export interface Violation {
   dedup_key: string;
@@ -169,6 +178,22 @@ export function parseSafetyEvent(ev: unknown): Parsed {
   } };
 }
 
+/** One drowsy, phone or seat belt event from GET /safety-events/stream. */
+export function parseCallEvent(ev: unknown): Parsed {
+  if (!isObj(ev)) return { type: "ignored", reason: "not an object" };
+  const id = clip(ev.id, 80), when = isoTime(ev.startMs, ev.createdAtTime);
+  if (!id || !when) return { type: "ignored", reason: "no id or time" };
+  if (ev.eventState === "dismissed") return { type: "ignored", reason: "dismissed in Samsara" };
+  const kinds = (Array.isArray(ev.behaviorLabels) ? ev.behaviorLabels : []).map((l: unknown) => CALL_LABELS[String(isObj(l) ? l.label : l)]).filter(Boolean);
+  const kind = CALL_KINDS.find((k) => kinds.includes(k));          // drowsy wins when an event carries two
+  if (!kind) return { type: "ignored", reason: "not something to call about" };
+  return { type: "violation", row: {
+    dedup_key: `event:${id}`, kind, occurred_at: when, truck_number: clip(ev.asset?.name, 40),
+    speed_mph: null, limit_mph: null, over_mph: null, place: addressOf(ev.location?.address),
+    incident_url: safeUrl(ev.inboxEventUrl) ?? safeUrl(ev.incidentReportUrl), configuration_id: null,
+  } };
+}
+
 export interface SpeedingTrip { row: Violation; times: number; raw: unknown }
 /**
  * One finished trip from GET /speeding-intervals/stream: its worst speeding, and
@@ -302,6 +327,16 @@ export function dispatcherText(r: Violation & { driver_name: string | null }): s
 
 /** The safety log entry for a violation. */
 export function safetyEntry(r: Violation & { vehicle_id: string | null; driver_id: string | null; driver_name: string | null; times?: number }) {
+  if (CALL_KINDS.includes(r.kind)) {
+    const [what, event_type, severity] = r.kind === "drowsy" ? ["drowsy", "Drowsy / tired", "critical"] : r.kind === "phone" ? ["phone use", "Phone / distracted", "critical"] : ["no seat belt", "No seatbelt", "major"];
+    const n = r.times ?? 1;
+    return {
+      event_date: chicagoDate(r.occurred_at), driver_id: r.driver_id, driver_name: r.driver_name ?? "Unknown driver",
+      vehicle_id: r.vehicle_id, truck_number: r.truck_number, category: "camera", event_type, severity, source: "Samsara camera",
+      description: [`Samsara ${what}, ${chicagoTime(r.occurred_at)}`, ...(r.place ? [r.place] : []), ...(n > 1 ? [`Marked ${n} times, this was the last.`] : [])].join("\n"),
+      clip_url: r.incident_url,
+    };
+  }
   const what = r.kind === "speeding" ? "speeding" : r.kind === "red_light" ? "red light" : "rolling stop";
   const lines = [`Samsara ${what}, ${chicagoTime(r.occurred_at)}`];
   if (r.place) lines.push(r.place);

@@ -7,8 +7,9 @@
 // Speeding in the safety events is not used: it comes without a speed, and
 // Samsara's "light" there can be 17 mph over.
 //
-// About once an hour it also reads every truck's odometer into truck_miles.
-// A problem there never holds up the alerts.
+// About once an hour it also reads every truck's odometer into truck_miles, and when
+// an admin switched it on (calls_on) the drowsy, phone and seat belt events, which
+// wait for a call and are never texted. A problem there never holds up the alerts.
 //
 // pg_cron calls it every 5 minutes (migration 035) with the header x-poll-key;
 // only that key's SHA-256 is stored where this function reads it.
@@ -17,7 +18,7 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { bgRun, sha256Hex } from "../_shared/common.ts";
-import { badParts, chicagoDate, fillParts, parseOdometer, parseSafetyEvent, parseSpeedingTrip, pickAuto, STOP_LABELS, TEXT_KINDS, type SpeedingTrip, type Violation } from "../_shared/samsara.ts";
+import { badParts, CALL_KINDS, CALL_LABELS, chicagoDate, fillParts, parseCallEvent, parseOdometer, parseSafetyEvent, parseSpeedingTrip, pickAuto, STOP_LABELS, TEXT_KINDS, type SpeedingTrip, type Violation } from "../_shared/samsara.ts";
 import { sendAlert } from "../_shared/samsara-send.ts";
 
 const svc = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SERVICE_ROLE_KEY")!);
@@ -28,6 +29,7 @@ const STOPS_BACK = 1 * HOUR, TRIPS_BACK = 12 * HOUR;
 const OLD_MS = 24 * HOUR;       // an old event that was only edited in Samsara is not a new violation
 const MAX_PAGES = 40;
 const MILES_EVERY = 55 * 60_000;
+const CLIPS_MAX = 60;                // links kept per card, the newest ones
 const AUTO_BUSY = 150_000;           // no new text after this, so the round ends before Supabase stops it
 
 const reply = (body: unknown, status = 200) =>
@@ -94,6 +96,66 @@ async function saveMiles(token: string, last: string | null, started: Date): Pro
   } catch (e) {
     console.error("samsara-poll miles:", (e as Error).message);
     await note({ miles_error: e instanceof SamsaraError ? e.message : "FleetGuard could not save the miles." });
+    return null;
+  }
+}
+
+/**
+ * Drowsy, phone and seat belt events: one waiting card per truck, driver and kind, with
+ * every clip on it, until an admin called or said the camera was wrong. Has its own start
+ * time and its own error, and never throws: the texted violations do not depend on it.
+ */
+async function saveCalls(token: string, cfg: any, started: Date): Promise<number | null> {
+  if (!cfg.calls_on) return null;
+  const note = (row: Record<string, unknown>) => svc.from("samsara_config").update(row).eq("id", 1);
+  try {
+    const since = cfg.calls_polled_to ? Date.parse(cfg.calls_polled_to) : started.getTime() - OLD_MS;
+    const events = await readAll(token, "/safety-events/stream", "Read Safety Events & Scores", {
+      startTime: new Date(since - STOPS_BACK).toISOString(), endTime: started.toISOString(),
+      queryByTimeField: "updatedAtTime", behaviorLabels: Object.keys(CALL_LABELS).join(","), includeAsset: "true",
+    });
+    const rows = events.map(parseCallEvent).flatMap((p) => (p.type === "violation" && Date.parse(p.row.occurred_at) >= since - OLD_MS ? [p.row] : []))
+      .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+    let saved = 0;
+    if (rows.length) {
+      const inbox = () => svc.from("samsara_inbox"), numbers = [...new Set(rows.map((r) => r.truck_number).filter(Boolean))];
+      const [known, waiting, trucks] = await Promise.all([
+        inbox().select("trip_keys").overlaps("trip_keys", rows.map((r) => r.dedup_key)),
+        inbox().select("id, kind, truck_number, driver_id, occurred_at, times, trip_keys, raw").eq("status", "new").in("kind", CALL_KINDS).in("truck_number", numbers),
+        svc.from("vehicles").select("id, truck_number, assigned_driver_id").in("truck_number", numbers),
+      ]);
+      for (const r of [known, waiting, trucks]) check(r.error, "read");
+      const drivers = await svc.from("drivers").select("id, name").in("id", [...new Set(trucks.data!.map((t: any) => t.assigned_driver_id).filter(Boolean))]);
+      check(drivers.error, "driver lookup");
+      const done = new Set(known.data!.flatMap((k: any) => k.trip_keys)), open: any[] = waiting.data!;
+      for (const row of rows) {
+        const truck = trucks.data!.find((t: any) => t.truck_number === row.truck_number);
+        if (!truck || done.has(row.dedup_key)) continue;
+        done.add(row.dedup_key);
+        const driver = drivers.data!.find((d: any) => d.id === truck.assigned_driver_id), driver_id = driver?.id ?? null;
+        const clipOf = { at: row.occurred_at, url: row.incident_url, place: row.place };
+        // Another driver on the truck means another card: nobody is called about someone else.
+        const same = open.find((o) => o.kind === row.kind && o.truck_number === row.truck_number && (o.driver_id ?? null) === driver_id);
+        if (same) {
+          const last = Date.parse(row.occurred_at) >= Date.parse(same.occurred_at);
+          const patch = { times: same.times + 1, trip_keys: [...same.trip_keys, row.dedup_key], raw: { clips: [...(same.raw?.clips ?? []), clipOf].slice(-CLIPS_MAX) },
+            ...(last ? { occurred_at: row.occurred_at, place: row.place, incident_url: row.incident_url } : {}) };
+          const { data, error } = await inbox().update(patch).eq("id", same.id).eq("status", "new").select("id");
+          check(error, "inbox update");
+          if (data?.length) { Object.assign(same, patch); saved++; continue; }
+          open.splice(open.indexOf(same), 1);          // somebody handled it this very moment
+        }
+        const fresh = { ...row, vehicle_id: truck.id, driver_id, driver_name: driver?.name ?? null, times: 1, trip_keys: [row.dedup_key], raw: { clips: [clipOf] } };
+        const { data, error } = await inbox().upsert(fresh, { onConflict: "dedup_key", ignoreDuplicates: true }).select("id");
+        check(error, "inbox insert");
+        if (data?.length) { open.push({ ...fresh, id: data[0].id }); saved++; }
+      }
+    }
+    await note({ calls_polled_to: started.toISOString(), calls_error: null });
+    return saved;
+  } catch (e) {
+    console.error("samsara-poll calls:", (e as Error).message);
+    await note({ calls_error: e instanceof SamsaraError ? e.message : "FleetGuard could not save the drowsy, phone and seat belt alerts." });
     return null;
   }
 }
@@ -210,7 +272,7 @@ async function autoSend(on: Record<string, any>, lastNote: string | null, starte
 serve(async (req) => {
   if (req.method !== "POST") return reply({ error: "Method not allowed" }, 405);
   const { data: cfg, error: cfgErr } = await svc.from("samsara_config")
-    .select("poll_key_hash, polled_to, min_over_mph, org_id, miles_read_at, auto_on, auto_note").eq("id", 1).maybeSingle();
+    .select("poll_key_hash, polled_to, min_over_mph, org_id, miles_read_at, auto_on, auto_note, calls_on, calls_polled_to").eq("id", 1).maybeSingle();
   if (cfgErr) { console.error("config read failed:", cfgErr.message); return reply({ error: "Try again" }, 500); }
   const key = req.headers.get("x-poll-key") ?? "";
   if (!cfg?.poll_key_hash || !key || (await sha256Hex(key)) !== cfg.poll_key_hash) return reply({ error: "Unauthorized" }, 401);
@@ -223,7 +285,7 @@ serve(async (req) => {
     const since = cfg.polled_to ? new Date(cfg.polled_to) : started;
     const recent = (r: Violation) => Date.parse(r.occurred_at) >= since.getTime() - OLD_MS;
     // If one list fails, the other is still saved, but the round counts as failed and is repeated.
-    const [events, speeding, miles] = await Promise.allSettled([readStops(token, since, started), readTrips(token, since, started), saveMiles(token, cfg.miles_read_at, started)]);
+    const [events, speeding, miles, calls] = await Promise.allSettled([readStops(token, since, started), readTrips(token, since, started), saveMiles(token, cfg.miles_read_at, started), saveCalls(token, cfg, started)]);
 
     const stops: Stop[] = [], trips: SpeedingTrip[] = [];
     if (events.status === "fulfilled") for (const raw of events.value) {
@@ -240,7 +302,7 @@ serve(async (req) => {
     // Only a complete round moves the start of the next one.
     await note({ polled_to: started.toISOString(), last_poll_error: null, ...(unknown ? { last_unknown_truck: unknown } : {}) });
     const texting = await autoSend(cfg.auto_on, cfg.auto_note, started);
-    return reply({ ok: true, stops: stops.length, trips: trips.length, added, joined, miles: miles.status === "fulfilled" ? miles.value : null, texting });
+    return reply({ ok: true, stops: stops.length, trips: trips.length, added, joined, miles: miles.status === "fulfilled" ? miles.value : null, calls: calls.status === "fulfilled" ? calls.value : null, texting });
   } catch (e) {
     const msg = e instanceof SamsaraError ? e.message : "FleetGuard could not save the alerts.";
     console.error("samsara-poll:", (e as Error).message);

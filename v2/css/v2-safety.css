@@ -188,9 +188,13 @@ button.fg-cam:hover { background: var(--v2-green); color: var(--v2-ink-on-accent
 .fg-sev.is-ok { background: var(--v2-green-soft); color: var(--v2-green-hi); border: 1px solid var(--v2-green-ring); }
 .fg-ssr-key { display: flex; flex-wrap: wrap; align-items: center; gap: var(--v2-s3); margin: var(--v2-s3) 0; }
 .fg-ssr-key code { padding: 8px 10px; border: 1px solid var(--v2-line-strong); border-radius: var(--v2-r-md); font-size: 12px; overflow-wrap: anywhere; user-select: all; }
+/* Drowsy, phone, seat belt: a call, not a text. */
+.fg-ssr .fg-links { display: flex; flex-direction: column; align-items: flex-start; gap: var(--v2-s2, 8px); }
+.fg-ssr-tel { margin: var(--v2-s4) 0; font-size: var(--v2-fs-md, 15px); }
+.fg-ssr-tel a { font-weight: var(--v2-fw-semibold); white-space: nowrap; }
 .fg-ssr-skipped { margin-top: var(--v2-s4); font-size: var(--v2-fs-sm); color: var(--v2-ink-2); }
 .fg-ssr-skipped summary { cursor: pointer; }
-.fg-ssr-skipped div { margin-top: var(--v2-s2, 8px); }
+.fg-ssr-skipped > div { margin-top: var(--v2-s2, 8px); }
 @media (max-width: 640px) {
   .fg-ssr-row { flex-wrap: wrap; gap: var(--v2-s2, 8px) var(--v2-s3); }
   .fg-ssr-who { flex-basis: 100%; order: 3; }

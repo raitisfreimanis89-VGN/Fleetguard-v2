@@ -20,7 +20,7 @@ const DEFAULTS = {
 
 export function reset() {
   texts.length = 0; bot.fail = null; background = [];
-  Object.assign(samsara, { pages: [[]], trips: [], stats: [], trucks: [{ id: "s1" }], status: 200, deny: null, asked: [], token: "tok" });
+  Object.assign(samsara, { pages: [[]], callPages: [[]], callsDown: false, trips: [], stats: [], trucks: [{ id: "s1" }], status: 200, deny: null, asked: [], token: "tok" });
   for (const k of Object.keys(db)) delete db[k];
   Object.assign(db, {
     profiles: [{ id: "admin", role: "admin", banned_at: null }, { id: "disp", role: "dispatcher", banned_at: null }, { id: "banned", role: "admin", banned_at: "2026-01-01" }],
@@ -29,12 +29,18 @@ export function reset() {
     dispatcher_phones: [{ dispatcher_name: "Dana", phone_number: "+15550100009", sms_hold: false }],
     vehicles: [{ id: "v1", truck_number: "10001", assigned_driver_id: "d1", assigned_dispatcher: "Dana" }, { id: "v2", truck_number: "10002", assigned_driver_id: "d2", assigned_dispatcher: "Nobody" }, { id: "v3", truck_number: "90001", assigned_driver_id: null }, { id: "v4", truck_number: "90002", assigned_driver_id: "d3" }],
     samsara_config: [{ id: 1, key_hash: null, key_created_at: null, min_over_mph: 15, alert_kinds: {}, last_received_at: null, last_event_type: null, last_unknown_truck: null,
-      miles_read_at: null, miles_error: null, auto_on: {}, auto_note: null, org_id: "1", poll_key_hash: POLL_HASH, polled_to: null, last_polled_at: null, last_poll_error: null }],
+      miles_read_at: null, miles_error: null, auto_on: {}, auto_note: null, calls_on: false, calls_polled_to: null, calls_error: null, org_id: "1", poll_key_hash: POLL_HASH, polled_to: null, last_polled_at: null, last_poll_error: null }],
     safety_text_templates: ["speeding", "rolling_stop", "red_light"].map((kind) => ({ kind, approved_at: null, approved_by_email: null, parts: [
       kind === "speeding" ? "{name}, we received a high-severity Samsara speeding alert: {speed} mph in a {limit} mph zone{place} on {when}." : "{name}, we just received a critical Samsara alert for running a " + (kind === "red_light" ? "red light" : "stop sign") + "{place} on {when}.",
       "Slow down and drive safe. This has been logged in your safety file.", 'We want you home safe. Please reply "OK" once parked to confirm you received this.'] })),
     samsara_inbox: [], safety_events: [], sms_notifications: [], truck_miles: [], mileage_records: [],
   });
+}
+
+// The same promise the database makes (migration 039).
+function neverTexted(table, r) {
+  if (table === "samsara_inbox" && ["drowsy", "phone", "seat_belt"].includes(r.kind) && (!["new", "logged", "skipped"].includes(r.status) || r.parts_sent || r.auto))
+    throw new Error("violates check constraint samsara_inbox_never_texted");
 }
 
 // Just enough of the supabase-js query builder for these two functions and the page.
@@ -67,7 +73,7 @@ export function query(table) {
     }
     else {
       out = rows.filter((r) => q.filters.every((f) => f(r)));
-      if (q.op === "update") out.forEach((r) => Object.assign(r, structuredClone(q.row)));
+      if (q.op === "update") out.forEach((r) => { neverTexted(table, { ...r, ...q.row }); Object.assign(r, structuredClone(q.row)); });
       if (q.sort) out = [...out].sort((a, b) => (a[q.sort.c] < b[q.sort.c] ? -1 : 1) * (q.sort.asc ? 1 : -1));
       if (q.max) out = out.slice(0, q.max);
     }
@@ -108,7 +114,9 @@ globalThis.fetch = async (url, init) => {
     if (samsara.status === "timeout") throw new Error("timeout");
     if (samsara.status !== 200) return new Response('{"message":"no"}', { status: samsara.status });
     if (samsara.deny && u.pathname.includes(samsara.deny)) return new Response('{"message":"no"}', { status: 403 });
-    const pages = u.pathname === "/safety-events/stream" ? samsara.pages : u.pathname === "/fleet/vehicles" ? [samsara.trucks] : u.pathname === "/fleet/vehicles/stats" ? [samsara.stats] : [samsara.trips];
+    const calls = u.searchParams.get("behaviorLabels")?.includes("Drowsy");
+    if (calls && samsara.callsDown) return new Response('{"message":"no"}', { status: 400 });
+    const pages = calls ? samsara.callPages : u.pathname === "/safety-events/stream" ? samsara.pages : u.pathname === "/fleet/vehicles" ? [samsara.trucks] : u.pathname === "/fleet/vehicles/stats" ? [samsara.stats] : [samsara.trips];
     return Response.json({ data: pages[n] ?? [], pagination: { endCursor: String(n + 1), hasNextPage: n + 1 < pages.length } });
   }
   if (!String(url).startsWith("http://bot.test")) return realFetch(url, init);

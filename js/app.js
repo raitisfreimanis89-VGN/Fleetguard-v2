@@ -571,6 +571,7 @@ const SAFETY_TYPES=[
   ['Harsh braking','camera','minor'],
   ['Phone / distracted','camera','critical'],
   ['No seatbelt','camera','major'],
+  ['Drowsy / tired','camera','critical'],
   ['Ran stop sign / red light','camera','major'],
   ['Roadside inspection violation','roadside','major'],
   ['Out-of-service order','roadside','critical'],

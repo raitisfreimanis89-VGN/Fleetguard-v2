@@ -1,13 +1,14 @@
 // samsara-inbox — what an admin does with a Samsara violation. ADMIN ONLY.
-// actions: status | new_key | set_kind | send | log_only | skip | restore | save_template | set_auto
+// actions: status | new_key | set_kind | send | log_only | called | skip | restore | save_template | set_auto | set_calls
 //
 // "send" goes out through _shared/samsara-send.ts, on wording an admin approved.
 // "set_auto" lets samsara-poll do the same for one kind of violation, without a press.
+// "called" is for drowsy, phone and seat belt: an admin talked to the driver. No text exists for them.
 // Deploy with --no-verify-jwt (browser-called; auth enforced in-code).
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { preflight, json, sha256Hex, bgRun } from "../_shared/common.ts";
-import { badParts, TEXT_KINDS } from "../_shared/samsara.ts";
+import { badParts, CALL_KINDS, TEXT_KINDS } from "../_shared/samsara.ts";
 import { ensureEntry, sendAlert, stillOpen, typedPlace } from "../_shared/samsara-send.ts";
 
 const SUPABASE_URL   = Deno.env.get("SUPABASE_URL")!;
@@ -53,7 +54,8 @@ serve(async (req) => {
         return json({ ok: true, hasKey: !!c?.key_hash, keyCreatedAt: c?.key_created_at ?? null,
           lastReceivedAt: c?.last_received_at ?? null, lastEventType: c?.last_event_type ?? null, unknownTruck: c?.last_unknown_truck ?? null,
           lastPolledAt: c?.last_polled_at ?? null, pollError: c?.last_poll_error ?? null,
-          milesAt: c?.miles_read_at ?? null, milesError: c?.miles_error ?? null, autoOn: c?.auto_on ?? {}, autoNote: c?.auto_note ?? null, minOver: c?.min_over_mph ?? 15 });
+          milesAt: c?.miles_read_at ?? null, milesError: c?.miles_error ?? null, autoOn: c?.auto_on ?? {}, autoNote: c?.auto_note ?? null, minOver: c?.min_over_mph ?? 15,
+          callsOn: c?.calls_on === true, callsAt: c?.calls_polled_to ?? null, callsError: c?.calls_error ?? null });
       }
       case "new_key": {
         const key = Array.from(crypto.getRandomValues(new Uint8Array(32))).map((x) => x.toString(16).padStart(2, "0")).join("");
@@ -64,7 +66,7 @@ serve(async (req) => {
       case "set_kind": {
         if (b.kind !== "rolling_stop" && b.kind !== "red_light") return fail("Pick rolling stop or red light.");
         const { data: r } = await svc.from("samsara_inbox").update({ kind: b.kind })
-          .eq("id", b.id).eq("status", "new").neq("kind", "speeding").select("configuration_id");
+          .eq("id", b.id).eq("status", "new").in("kind", ["other", "rolling_stop", "red_light"]).select("configuration_id");
         if (!r?.length) return fail("This alert was already handled.", 409);
         // The same Samsara automation always reports the same thing: remember it.
         if (r[0].configuration_id) {
@@ -82,6 +84,18 @@ serve(async (req) => {
         if (!r?.length) return fail("Pick what happened first, or somebody already handled this alert.", 409);
         try { await ensureEntry(svc, r[0], admin.id); }
         catch (e) { await svc.from("samsara_inbox").update({ status: "new" }).eq("id", b.id); throw e; }
+        return json({ ok: true });
+      }
+      case "called": {
+        const { data: r } = await svc.from("samsara_inbox").update({ status: "logged", last_error: null, ...by })
+          .eq("id", b.id).eq("status", "new").in("kind", CALL_KINDS).select("*");
+        if (!r?.length) return fail("Somebody already handled this alert.", 409);
+        try {
+          const id = await ensureEntry(svc, r[0], admin.id);
+          const { data: ev } = await svc.from("safety_events").select("description").eq("id", id).maybeSingle();
+          // "coached" on purpose: a call is a talk, not yet a verbal warning. An admin can change it in the log.
+          await svc.from("safety_events").update({ description: `${ev?.description ?? ""}\nCalled by ${admin.email ?? "an admin"}.`.trim(), action_taken: "coached", updated_at: now() }).eq("id", id);
+        } catch (e) { await svc.from("samsara_inbox").update({ status: "new" }).eq("id", b.id); throw e; }
         return json({ ok: true });
       }
       case "skip": {
@@ -117,6 +131,11 @@ serve(async (req) => {
         }
         const { error } = await svc.from("samsara_config").update({ auto_on: autoOn }).eq("id", 1);
         return error ? fail(error.message, 500) : json({ ok: true, autoOn });
+      }
+      case "set_calls": {
+        // Starts with the last 24 hours, not further: before that, someone else may have had the truck.
+        const { error } = await svc.from("samsara_config").update({ calls_on: b.on === true, calls_error: null, ...(b.on === true ? { calls_polled_to: null } : {}) }).eq("id", 1);
+        return error ? fail(error.message, 500) : json({ ok: true, callsOn: b.on === true });
       }
       default: return fail("Unknown action");
     }

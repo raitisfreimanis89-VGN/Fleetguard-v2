@@ -2,11 +2,14 @@
 // Admins only, at the top of the Safety log page. samsara-poll asks Samsara for
 // major violations every 5 minutes; here an admin sends the text, only logs it, or skips it.
 // A violation switched to automatic is texted by samsara-poll without a press.
+// Drowsy, phone and seat belt alerts have no text at all: an admin calls the driver.
 // Reads go through RLS; every change goes through the samsara-inbox function.
 // Uses app.js globals (sb, isAdmin, esc, render, showToast, confirm2, _ssv).
 const SAMSARA=(()=>{
-  const KIND={speeding:'Speeding',rolling_stop:'Rolling stop',red_light:'Red light',other:'Safety event'};
+  const KIND={speeding:'Speeding',rolling_stop:'Rolling stop',red_light:'Red light',drowsy:'Drowsy',phone:'Phone use',seat_belt:'No seat belt',other:'Safety event'};
   const TEXT_KINDS=['speeding','rolling_stop','red_light'];
+  const CALL_FROM={drowsy:1,phone:3,seat_belt:3}, CALL_DAYS=7;   // the same as in _shared/samsara.ts; a test checks it
+  const isCall=r=>r.kind in CALL_FROM;
   const PART_MAX=153, TPL_MAX=220;
   let available=false, rows=[], templates={}, lastText={};
   let open=null;          // {id, place, parts, touched}: the alert being read
@@ -19,7 +22,7 @@ const SAMSARA=(()=>{
     if(!isAdmin()){ available=false; return; }
     const since=new Date(Date.now()-7*864e5).toISOString();
     const [r,t,n]=await Promise.all([
-      sb.from('samsara_inbox').select('id,kind,occurred_at,truck_number,driver_id,driver_name,speed_mph,limit_mph,over_mph,times,place,incident_url,status,message_parts,parts_sent,last_error,handled_at,handled_by_email,auto')
+      sb.from('samsara_inbox').select('id,kind,occurred_at,truck_number,driver_id,driver_name,speed_mph,limit_mph,over_mph,times,place,incident_url,status,message_parts,parts_sent,last_error,handled_at,handled_by_email,auto,clips:raw->clips')
         .or('status.in.(new,sending,failed),handled_at.gte.'+since).order('occurred_at',{ascending:false}).limit(200),
       sb.from('safety_text_templates').select('kind,parts,approved_at,approved_by_email'),
       sb.from('sms_notifications').select('driver_id,sent_at').eq('reminder_type','safety_alert').gte('sent_at',since).order('sent_at',{ascending:false}).limit(200),
@@ -42,6 +45,7 @@ const SAMSARA=(()=>{
   function trouble(){
     if(!health||!health.ok||!health.lastPolledAt) return '';
     if(health.pollError) return health.pollError;
+    if(health.callsOn&&health.callsError) return 'Only drowsy, phone and seat belt: '+health.callsError;
     return Date.now()-new Date(health.lastPolledAt)>30*6e4?'The last check was '+dayOf(health.lastPolledAt)+' at '+timeOf(health.lastPolledAt)+'.':'';
   }
   // ── Automatic texts (sent by samsara-poll, limits in _shared/samsara.ts) ──
@@ -69,14 +73,20 @@ const SAMSARA=(()=>{
     health={...health,autoOn:x.autoOn}; drawAuto();
     showToast(KIND[k]+': automatic texts are '+(on?'on':'off'));
   });
-  const waiting=()=>rows.filter(r=>['new','failed','sending'].includes(r.status));
+  // ── Drowsy, phone, seat belt: how many in the last 7 days decides ──
+  const clipsOf=r=>(r.clips||(r.raw&&r.raw.clips)||[]).slice().sort((a,b)=>new Date(b.at)-new Date(a.at));
+  const recent=r=>clipsOf(r).filter(c=>Date.now()-new Date(c.at)<CALL_DAYS*864e5).length;
+  const due=r=>r.status==='new'&&recent(r)>=CALL_FROM[r.kind];
+  const order=r=>isCall(r)?Object.keys(CALL_FROM).indexOf(r.kind):9;
+  const quiet=()=>rows.filter(r=>isCall(r)&&r.status==='new'&&!due(r)&&recent(r)>0);
+  const waiting=()=>rows.filter(r=>isCall(r)?due(r):['new','failed','sending'].includes(r.status)).sort((a,b)=>order(a)-order(b));
   const isBusy=()=>!!(open||setup);
   function reset(){ open=null; setup=null; }
 
   // The number on the Safety Log menu item.
   function badge(){
     const nav=document.getElementById('nav-safety'); if(!nav) return;
-    const n=available&&isAdmin()?rows.filter(r=>r.status==='new'||r.status==='failed').length:0;
+    const n=available&&isAdmin()?waiting().filter(r=>r.status!=='sending').length:0;
     let b=nav.querySelector('.fg-ssr-badge');
     if(!n){ if(b) b.remove(); return; }
     if(!b){ b=document.createElement('span'); b.className='fg-ssr-badge'; nav.appendChild(b); }
@@ -134,6 +144,7 @@ const SAMSARA=(()=>{
   function toggle(id){
     if(open&&open.id===id){ open=null; render(); return; }
     const r=find(id); if(!r) return;
+    if(isCall(r)){ open={id,place:'',parts:[],touched:false}; setup=null; render(); return; }
     // A failed text keeps the wording it was sent with; the parts already out are locked.
     const place=fitPlace(r);
     open={id,place,parts:r.status==='failed'&&r.message_parts?r.message_parts.slice():fill(r,place),touched:false};
@@ -176,6 +187,18 @@ const SAMSARA=(()=>{
     const x=await call('log_only',{id,place:open?open.place:''}); if(!x.ok) return showToast(x.error,'danger');
     await done('Saved to the safety log');
   });
+  const called=id=>run(async()=>{
+    const r=find(id), who=r.driver_name||'the driver of truck '+(r.truck_number||'?');
+    if(!await confirm2('You talked to '+who+'?','Only after you watched the clip. It goes in the safety log as '+KIND[r.kind].toLowerCase()+', coached by a call. No text goes out.','Yes, I called','btn btn-primary')) return;
+    const x=await call('called',{id}); if(!x.ok) return showToast(x.error,'danger');
+    await done('Saved to the safety log');
+  });
+  const setCalls=on=>run(async()=>{
+    const x=await call('set_calls',{on}); if(!x.ok) return showToast(x.error,'danger');
+    health={...(health||{}),callsOn:x.callsOn}; if(setup&&setup.status) setup.status.callsOn=x.callsOn;
+    const el=document.getElementById('ssr-calls'); if(el) el.innerHTML=callsHTML();
+    showToast('Drowsy, phone and seat belt alerts are '+(on?'on':'off'));
+  });
   const skip=id=>run(async()=>{
     const x=await call('skip',{id}); if(!x.ok) return showToast(x.error,'danger');
     await done('Skipped');
@@ -189,7 +212,7 @@ const SAMSARA=(()=>{
   async function openSetup(){
     if(setup){ setup=null; render(); return; }
     open=null; setup={status:null,key:null}; render();
-    const s=await call('status'); if(s.ok||!health){ health=s; drawAuto(); } if(setup){ setup.status=s; const el=document.getElementById('ssr-status'); if(el) el.innerHTML=statusHTML(); }
+    const s=await call('status'); if(s.ok||!health){ health=s; drawAuto(); } if(setup){ setup.status=s; const el=document.getElementById('ssr-status'); if(el) el.innerHTML=statusHTML(); const c=document.getElementById('ssr-calls'); if(c) c.innerHTML=callsHTML(); }
   }
   const saveTemplate=(kind,approve)=>run(async()=>{
     const parts=[0,1,2,3].map(i=>{ const el=document.getElementById('ssr-t-'+kind+i); return el?el.value.trim():''; }).filter(Boolean);
@@ -238,22 +261,39 @@ const SAMSARA=(()=>{
   }
   function setupHTML(){
     return '<div class="fg-ssr-setup"><div id="ssr-status">'+statusHTML()+'</div>'
+      +'<div class="fg-ssr-auto" id="ssr-calls">'+callsHTML()+'</div><p class="fg-note">These are never texted. You call the driver from 1 drowsy, 3 phone or 3 seat belt alerts in '+CALL_DAYS+' days.</p>'
       +'<p class="fg-note">Each box is one text message. FleetGuard fills in <b>{name}</b>, <b>{when}</b>, <b>{place}</b>, and for speeding <b>{speed}</b>, <b>{limit}</b> and <b>{over}</b>.</p>'
       +TEXT_KINDS.map(tplHTML).join('')+'</div>';
   }
-  const facts=r=>r.kind==='speeding'?(r.speed_mph?r.speed_mph+' mph in a '+r.limit_mph+' zone, <b>+'+r.over_mph+'</b>'+(r.times>1?' &middot; '+r.times+' times':''):'<b>'+esc(r.over_mph)+' mph</b> over the limit'):r.place?esc(r.place):'';
+  function callsHTML(){
+    const s=setup&&setup.status; if(!s) return 'Checking&hellip;'; if(!s.ok) return '';
+    return '<span>Drowsy, phone and seat belt alerts: <b>'+(s.callsOn?'on':'off')+'</b></span><button class="v2-btn-ghost" type="button" onclick="SAMSARA.setCalls('+!s.callsOn+')">Turn '+(s.callsOn?'off':'on')+'</button>';
+  }
+  const times=n=>n===1?'1 time':n+' times';
+  const facts=r=>isCall(r)?'<b>'+times(recent(r))+'</b> in '+CALL_DAYS+' days':r.kind==='speeding'?(r.speed_mph?r.speed_mph+' mph in a '+r.limit_mph+' zone, <b>+'+r.over_mph+'</b>'+(r.times>1?' &middot; '+r.times+' times':''):'<b>'+esc(r.over_mph)+' mph</b> over the limit'):r.place?esc(r.place):'';
   function cardHTML(r){
     const on=open&&open.id===r.id;
     const st=r.status==='sending'?'<span class="fg-st open">Sending '+r.parts_sent+' / '+(r.message_parts||[]).length+'</span>'
-      :r.status==='failed'?'<span class="fg-st open is-due">'+(r.parts_sent?'Stopped at '+r.parts_sent+' / '+(r.message_parts||[]).length:'Not sent')+'</span>':'';
+      :r.status==='failed'?'<span class="fg-st open is-due">'+(r.parts_sent?'Stopped at '+r.parts_sent+' / '+(r.message_parts||[]).length:'Not sent')+'</span>'
+      :isCall(r)&&due(r)?'<span class="fg-st open is-due">Call the driver</span>':'';
     let h='<div class="fg-ssr-item'+(on?' is-open':'')+'"><button type="button" class="fg-ssr-row" aria-expanded="'+!!on+'" onclick="SAMSARA.toggle(\''+r.id+'\')"'+(r.status==='sending'?' disabled':'')+'>'
-      +'<span class="fg-sev '+(r.kind==='speeding'||r.kind==='red_light'?'crit':'major')+'">'+KIND[r.kind]+'</span>'
+      +'<span class="fg-sev '+(r.kind==='speeding'||r.kind==='red_light'||r.kind==='drowsy'?'crit':'major')+'">'+KIND[r.kind]+'</span>'
       +'<span class="fg-ssr-who"><b>'+esc(r.driver_name||'No driver')+'</b><small>#'+esc(r.truck_number||'?')+(facts(r)?' &middot; '+facts(r):'')+'</small></span>'
       +'<span class="fg-ssr-when">'+dayOf(r.occurred_at)+'<small>'+timeOf(r.occurred_at)+'</small></span>'+st+'</button>';
     if(on) h+=detailHTML(r);
     return h+'</div>';
   }
+  function callHTML(r){
+    const ph=r.driver_id&&PHONES_BY_DRIVER[r.driver_id], list=clipsOf(r), shown=list.slice(0,6);
+    return '<div class="fg-ssr-body"><p class="fg-note">'+(r.kind==='drowsy'?'Watch the clip, then call as soon as the truck is parked. If the driver is tired, they stop and sleep. A late load is fine.':'Watch the clips first, then call when the truck is parked.')+' The camera can be wrong, or someone else may be in the picture.</p>'
+      +'<p class="fg-links">'+shown.map(c=>{ const t=dayOf(c.at)+', '+timeOf(c.at)+(c.place?' &middot; '+esc(c.place):''); return c.url?'<a href="'+attr(c.url)+'" target="_blank" rel="noopener noreferrer">'+_ssv(_SAFETY_IC.play)+t+'</a>':'<span>'+t+'</span>'; }).join('')+'</p>'
+      +(list.length>shown.length?'<p class="fg-note">And '+(list.length-shown.length)+' older. All of them are in Samsara.</p>':'')
+      +'<p class="fg-ssr-tel">'+(ph?'Call '+esc(r.driver_name)+': <a href="tel:'+attr(ph.number)+'">'+esc(fmtPhone(ph.number))+'</a>':r.driver_id?'No phone number for '+esc(r.driver_name)+' in FleetGuard.':'No driver on truck '+esc(r.truck_number||'?')+' in FleetGuard.')+'</p>'
+      +'<div class="fg-ssr-acts"><button class="v2-btn-primary" type="button" onclick="SAMSARA.called(\''+r.id+'\')">I called</button>'
+      +'<button class="v2-btn-ghost" type="button" onclick="SAMSARA.skip(\''+r.id+'\')">Camera was wrong</button></div></div>';
+  }
   function detailHTML(r){
+    if(isCall(r)) return callHTML(r);
     const same=rows.filter(x=>x.id!==r.id&&x.driver_id&&x.driver_id===r.driver_id&&dayOf(x.occurred_at)===dayOf(r.occurred_at)&&x.status!=='skipped').length;
     const last=lastText[r.driver_id], why=blocked(r), sent=r.parts_sent||0;
     let h='<div class="fg-ssr-body">';
@@ -282,16 +322,17 @@ const SAMSARA=(()=>{
   }
   function html(){
     if(!available||!isAdmin()) return '';
-    const w=waiting(), skipped=rows.filter(r=>r.status==='skipped').slice(0,5), auto=rows.filter(r=>r.auto&&r.status==='sent'), line=autoLine();
+    const w=waiting(), skipped=rows.filter(r=>r.status==='skipped').slice(0,5), auto=rows.filter(r=>r.auto&&r.status==='sent'), line=autoLine(), few=quiet();
     return '<section class="v2-form-card fg-ssr '+(w.length?'v2-accent-red':'v2-accent-green')+'" aria-label="Samsara alerts">'
       +'<div class="v2-form-head"><span class="v2-form-ic">'+_ssv(_SAFETY_IC.camera)+'</span><h2>Samsara alerts'+(w.length?' &middot; '+w.length+' waiting':'')+'</h2>'
       +'<button class="v2-btn-ghost fg-ssr-setup-btn" type="button" aria-expanded="'+!!setup+'" onclick="SAMSARA.openSetup()">'+(setup?'Close setup':'Texts and setup')+'</button></div>'
       +'<div class="v2-form-body">'+(setup?setupHTML():trouble()?'<p class="fg-ssr-err" role="status">Samsara alerts are not coming in. '+esc(trouble())+'</p>':'')+(setup?'':line)
       +(w.length?w.map(cardHTML).join(''):setup?'':'<p class="fg-note">Nothing is waiting. Speeding, rolling stops and red lights show up here.'+(line?'':' No text goes out until you press Send.')+'</p>')
+      +(few.length&&!setup?'<details class="fg-ssr-skipped"'+(few.some(r=>open&&open.id===r.id)?' open':'')+'><summary>Seen, not enough for a call yet: '+few.length+'</summary>'+few.map(cardHTML).join('')+'</details>':'')
       +(auto.length&&!setup?'<details class="fg-ssr-skipped"><summary>Sent automatically this week: '+auto.length+'</summary>'+auto.map(r=>'<div>'+KIND[r.kind]+' &middot; '+esc(r.driver_name||'')+' #'+esc(r.truck_number||'?')+' &middot; '+(r.kind==='speeding'?r.speed_mph+' in a '+r.limit_mph+' &middot; ':'')+dayOf(r.occurred_at)+' '+timeOf(r.occurred_at)+'</div>').join('')+'</details>':'')
       +(skipped.length&&!setup?'<details class="fg-ssr-skipped"><summary>Skipped this week</summary>'+skipped.map(r=>'<div>'+KIND[r.kind]+' &middot; '+esc(r.driver_name||'No driver')+' #'+esc(r.truck_number||'?')+' &middot; '+dayOf(r.occurred_at)
         +' <button class="v2-btn-ghost" type="button" onclick="SAMSARA.restore(\''+r.id+'\')">Put back</button></div>').join('')+'</details>':'')
       +'</div></section>';
   }
-  return {load,html,isBusy,reset,badge,toggle,onPlace,onPart,setKind,send,logOnly,skip,restore,openSetup,setAuto,saveTemplate,newKey,copyKey};
+  return {load,html,isBusy,reset,badge,toggle,onPlace,onPart,setKind,send,logOnly,called,setCalls,skip,restore,openSetup,setAuto,saveTemplate,newKey,copyKey};
 })();
