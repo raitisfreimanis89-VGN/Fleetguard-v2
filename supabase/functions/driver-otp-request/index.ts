@@ -12,6 +12,48 @@ const GV_SECRET      = Deno.env.get("GV_SERVICE_SECRET")!;
 
 const sb = createClient(SUPABASE_URL, SERVICE_KEY);
 
+// Anyone can call this function, so the texts it sends are limited. Hours and days
+// are rolling. Every saved code counts, also one the SMS bot then failed to send.
+const WAIT_MS          = 30_000;
+const HOUR_MS          = 60 * 60_000;
+const DAY_MS           = 24 * HOUR_MS;
+const MAX_PER_HOUR     = 5;   // one number
+const MAX_PER_DAY      = 10;  // one number
+const MAX_ALL_PER_HOUR = 30;  // all numbers together
+
+/**
+ * Why no code may be texted now, or "" when one may. With ownId, the row just
+ * saved for this request, only rows from before it count: of several requests
+ * at the same moment the earliest one goes through.
+ */
+async function whyNot(phone: string, ownId?: string): Promise<string> {
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+  const [mine, all] = await Promise.all([
+    sb.from("driver_otp_codes").select("id, created_at")
+      .eq("phone", phone).gte("created_at", ago(DAY_MS))
+      .order("created_at", { ascending: false }).order("id", { ascending: false }),
+    sb.from("driver_otp_codes").select("id")
+      .gte("created_at", ago(HOUR_MS))
+      .order("created_at", { ascending: true }).order("id", { ascending: true })
+      .limit(MAX_ALL_PER_HOUR),
+  ]);
+  if (mine.error || all.error || !mine.data || !all.data) return "could not count earlier codes";
+
+  let before = mine.data;
+  if (ownId) {
+    const own = before.findIndex((r) => r.id === ownId);
+    if (own < 0) return "could not count earlier codes";
+    before = before.slice(own + 1);
+  }
+  const within = (ms: number) => before.filter((r) => Date.parse(r.created_at) >= Date.now() - ms).length;
+  if (within(WAIT_MS) > 0) return "30 second wait";
+  if (within(HOUR_MS) >= MAX_PER_HOUR) return "hourly limit for one number";
+  if (before.length >= MAX_PER_DAY) return "daily limit for one number";
+
+  const room = ownId ? all.data.some((r) => r.id === ownId) : all.data.length < MAX_ALL_PER_HOUR;
+  return room ? "" : "hourly limit for all numbers";
+}
+
 serve(async (req) => {
   const pf = preflight(req); if (pf) return pf;
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
@@ -33,22 +75,28 @@ serve(async (req) => {
       .maybeSingle();
     if (!ph || ph.sms_hold) return generic;
 
-    // 2. Throttle: ignore if a code was issued in the last 30 s.
-    const since = new Date(Date.now() - 30_000).toISOString();
-    const { data: recent } = await sb
-      .from("driver_otp_codes")
-      .select("id")
-      .eq("phone", phone)
-      .gte("created_at", since)
-      .limit(1)
-      .maybeSingle();
-    if (recent) return generic;
+    // 2. Limits. A refused request saves nothing: sign-in only accepts the newest
+    // code, so an extra row would break the code the driver already has.
+    // The log never holds the phone number.
+    const refused = (why: string) => { console.warn(`driver-otp-request: nothing sent: ${why}`); return generic; };
+    const early = await whyNot(phone);
+    if (early) return refused(early);
 
-    // 3. Generate + store hashed code (5-min TTL).
+    // 3. Generate + store hashed code (5-min TTL). Not saved = not texted, because
+    // a code without a row can never work.
     const code = sixDigitCode();
     const code_hash = await sha256Hex(`${phone.toLowerCase()}:${code}`);
     const expires_at = new Date(Date.now() + 5 * 60_000).toISOString();
-    await sb.from("driver_otp_codes").insert({ phone, code_hash, expires_at });
+    const { data: row, error: rowErr } = await sb.from("driver_otp_codes")
+      .insert({ phone, code_hash, expires_at }).select("id").single();
+    if (rowErr || !row) return refused("could not save the code");
+
+    // Check again now that the row is there, for requests that came in together.
+    const late = await whyNot(phone, row.id);
+    if (late) {
+      const { error: delErr } = await sb.from("driver_otp_codes").delete().eq("id", row.id);
+      return refused(delErr ? `${late} (its row could not be removed)` : late);
+    }
 
     // 4. Fire the GV send in the background — respond to the portal immediately
     // so the code-entry screen appears without waiting ~25s for the SMS to send.
