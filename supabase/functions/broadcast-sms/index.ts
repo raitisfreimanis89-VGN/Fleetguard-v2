@@ -109,6 +109,48 @@ serve(async (req) => {
     return new Response(JSON.stringify({ ok: true, truck, reminderType: type, intervalDays: days, row: updated[0] }, null, 2), { headers: { "Content-Type": "application/json" } });
   }
 
+  // ── dot_violation_summary action ─────────────────────────────
+  // Read-only: every dot_inspections row, broken down by result and by
+  // keyword hits in the notes (tire/brake/HOS/ELD/light/overweight/ABS),
+  // plus which drivers/trucks recur. Used to prioritize coaching topics
+  // with real fleet data instead of guessing.
+  if (body.action === "dot_violation_summary") {
+    const { data: rows } = await sb.from("dot_inspections")
+      .select("id, vehicle_id, driver_id, inspection_date, result, notes")
+      .order("inspection_date", { ascending: false })
+      .limit(1000);
+    const list = rows ?? [];
+
+    const byResult: Record<string, number> = {};
+    const keywordHits: Record<string, number> = {};
+    const keywords = ["tire", "tyre", "brake", "abs", "hos", "eld", "light", "overweight", "coupling", "steering", "wheel", "horn", "wiper", "mirror"];
+    const driverCount: Record<string, number> = {};
+
+    for (const r of list) {
+      byResult[r.result] = (byResult[r.result] ?? 0) + 1;
+      const text = (r.notes ?? "").toLowerCase();
+      for (const kw of keywords) if (text.includes(kw)) keywordHits[kw] = (keywordHits[kw] ?? 0) + 1;
+      if (r.driver_id) driverCount[r.driver_id] = (driverCount[r.driver_id] ?? 0) + 1;
+    }
+
+    // Resolve driver names for anyone with 2+ entries (repeat pattern).
+    const repeatDriverIds = Object.entries(driverCount).filter(([, c]) => c >= 2).map(([id]) => id);
+    let repeatDrivers: unknown[] = [];
+    if (repeatDriverIds.length) {
+      const { data: drs } = await sb.from("drivers").select("id, name").in("id", repeatDriverIds);
+      repeatDrivers = (drs ?? []).map((d) => ({ name: d.name, count: driverCount[d.id] }));
+    }
+
+    return new Response(JSON.stringify({
+      ok: true,
+      totalInspections: list.length,
+      byResult,
+      keywordHits,
+      repeatDrivers,
+      recentNonClean: list.filter((r) => r.result !== "pass").slice(0, 20).map((r) => ({ date: r.inspection_date, result: r.result, notes: r.notes })),
+    }, null, 2), { headers: { "Content-Type": "application/json" } });
+  }
+
   // ── otp_check action ─────────────────────────────────────────
   if (body.action === "otp_check") {
     const phone = (body.phone as string)?.trim();
