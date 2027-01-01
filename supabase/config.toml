@@ -1,0 +1,42 @@
+# Used by "supabase functions deploy" so that no function loses verify_jwt = false.
+# Drivers, cron and webhooks have no Supabase login. Each function checks its caller in code.
+# NEVER run "supabase config push": settings missing here would overwrite live with defaults.
+project_id = "fleetguard-v2-local"   # a local label, not the live project ref
+
+[auth]
+enable_signup = false   # the default is true; public sign-up must stay off
+
+[functions.broadcast-sms]
+verify_jwt = false
+[functions.dispatcher-digest]
+verify_jwt = false
+[functions.driver-apply]
+verify_jwt = false
+[functions.driver-inspection]
+verify_jwt = false
+[functions.driver-otp-request]
+verify_jwt = false
+[functions.driver-otp-verify]
+verify_jwt = false
+[functions.driver-send-link]
+verify_jwt = false
+[functions.driver-send-pm]
+verify_jwt = false
+[functions.inbound-sms]
+verify_jwt = false
+[functions.prune-photos]
+verify_jwt = false
+[functions.pti-queue]
+verify_jwt = false
+[functions.samsara-inbox]
+verify_jwt = false
+[functions.samsara-poll]
+verify_jwt = false
+[functions.samsara-webhook]
+verify_jwt = false
+[functions.send-reminders]
+verify_jwt = false
+[functions.track-view]
+verify_jwt = false
+[functions.va-collect]
+verify_jwt = false
